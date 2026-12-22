@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import plugin, { decide, reviewPrompt, rpcContract } from "../server.ts";
+import { reviewTitle } from "../brief.ts";
 import { smart } from "../criteria.ts";
 const review = { providerId: "acp-claude-acp", model: "cc/claude-opus-5-5" };
 function setup() {
@@ -18,7 +19,7 @@ function setup() {
     kind: "conversation",
     role: "user",
     initiator: "user",
-    text: "+ревью request",
+    text: "/review request",
     messageSeq: 21,
   };
   const provider = {
@@ -140,6 +141,35 @@ test("one visible review for one reply, no recursion", async () => {
   assert.deepEqual(c.environment, { type: "reuse", environmentId: "e" });
   assert.match(c.prompt, /request/);
   assert.match(c.prompt, /result/);
+  assert.equal(c.title, "Проверка · request");
+});
+test("review title names the task, not the model", () => {
+  assert.equal(
+    reviewTitle("повтор миграции сотрёт строки", "code"),
+    "Код · повтор миграции сотрёт строки",
+  );
+  assert.equal(
+    reviewTitle("лицензия не совпадает с версией", "pr"),
+    "PR · лицензия не совпадает с версией",
+  );
+  assert.equal(
+    reviewTitle("фаворит не влезает в бюджет", "selection"),
+    "Выбор · фаворит не влезает в бюджет",
+  );
+  assert.equal(
+    reviewTitle("/ревью\nисследуй лицензию перед релизом", "research"),
+    "Исследование · исследуй лицензию перед релизом",
+  );
+  assert.equal(
+    reviewTitle("исследуй лицензию перед релизом /ревью", "research"),
+    "Исследование · исследуй лицензию перед релизом",
+  );
+  const long = "слово ".repeat(30).trim();
+  const title = reviewTitle(long, "design");
+  assert.ok(title.startsWith("Архитектура · слово"));
+  assert.ok(title.length < "Архитектура · ".length + long.length);
+  assert.equal(title.endsWith(" "), false);
+  assert.equal(reviewTitle("   ", "other"), "Проверка");
 });
 test("new composer sends explicit selection, next user task reuses it", async () => {
   const x = setup();
@@ -187,8 +217,14 @@ test("Smart distinguishes the scope of work from mere keywords", () => {
       true,
     ],
     ["Сверь сборку", "Тесты не прошли.", true],
-    ["+ревью короткий вопрос", "Ок", true],
-    ["-ревью Исправь авторизацию", "Тесты не прошли.", false],
+    ["/review короткий вопрос", "Ок", true],
+    ["/ревью Ок", "Ок", true],
+    ["Выбери цвет /ревью", "Синий.", true],
+    ["Выбери цвет\n/review", "Синий.", true],
+    ["Короткий вопрос, см. /review в документации", "Ок", false],
+    ["+ревью короткий вопрос", "Ок", false],
+    ["-ревью Исправь авторизацию", "Тесты не прошли.", true],
+    ["Без ревью исправь авторизацию", "Тесты не прошли.", true],
     [
       "Предложи архитектуру",
       "Решение со сравнением вариантов. ".repeat(10),
@@ -262,7 +298,7 @@ test("no daily quota, identical repeat skipped, explicit request bypasses", asyn
   await x.dispatch();
   await x.idle("Результат 4");
   assert.equal(x.calls.length, 5);
-  x.message.text = "+ревью Исправь авторизацию";
+  x.message.text = "/ревью Исправь авторизацию";
   x.message.messageSeq++;
   await x.dispatch();
   await x.idle("Результат 4");
@@ -398,7 +434,7 @@ test("blind briefs leave out the primary verdict and include the actual evidence
   }
 });
 
-test("one-shot overrides expire, do not enable a thread, and never override explicit refusal", async () => {
+test("one-shot overrides expire and do not enable a thread", async () => {
   const x = setup();
   const once = (once) =>
     x.dispatch({
@@ -426,10 +462,17 @@ test("one-shot overrides expire, do not enable a thread, and never override expl
   x.message.messageSeq++;
   await x.dispatch();
   await x.idle();
-  x.message.text = "Без ревью исправь авторизацию";
-  await once("force");
-  await x.idle();
   assert.equal(x.calls.length, 2);
+  x.message.messageSeq++;
+  x.message.text = "/review Выбери цвет";
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 3);
+  x.message.messageSeq++;
+  x.message.text = "Без ревью исправь авторизацию";
+  await once("skip");
+  await x.idle();
+  assert.equal(x.calls.length, 3);
 });
 
 test("a missing response is not a successful review and can be retried", async () => {

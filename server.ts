@@ -17,7 +17,10 @@ import {
   choosing,
   classify,
   clip,
+  explicitReview,
   instructions,
+  reviewTitle,
+  withoutReviewCommand,
 } from "./brief.ts";
 import {
   journal,
@@ -117,28 +120,11 @@ export function decide(
     context,
   });
   const previous =
-    rules.followUps &&
-    followUp.test(q) &&
-    !/^[-−](ревью|review)(?=\s|$)/iu.test(evidence.previous?.trim() ?? "")
-      ? (evidence.previous?.trim() ?? "")
-      : "";
+    rules.followUps && followUp.test(q) ? (evidence.previous?.trim() ?? "") : "";
   if (q.startsWith(compareRequest)) return skip("Сопоставление выводов");
   if (evidence.once === "skip") return skip("Без ревью для этого сообщения");
   if (!a) return skip("Нет ответа");
-  if (
-    /^[-−](ревью|review)(?=\s|$)/iu.test(q) ||
-    /^(?:без (?:второго мнения|ревью)|не (?:запускай|делай) ревью)(?:[.,:!\s]|$)/iu.test(
-      q,
-    )
-  )
-    return skip("Ревью отменено в запросе");
-  if (
-    evidence.once === "force" ||
-    /^\+(ревью|review)(?=\s|$)/iu.test(q) ||
-    /^(?:дай второе мнение|запусти (?:независимое )?ревью|попроси вторую модель проверить)(?:[.,:!\s]|$)/iu.test(
-      q,
-    )
-  )
+  if (evidence.once === "force" || explicitReview(q))
     return run("Явный запрос", previous);
 
   const task = instructions(previous || q);
@@ -706,12 +692,14 @@ export default function plugin(bb: BbPluginApi) {
       );
 
       const previous = await lastReview(id);
-      const request = decision.context
-        ? decision.context + "\nПродолжение: " + message.text
-        : message.text;
+      const spoken = withoutReviewCommand(message.text);
+      const earlier = withoutReviewCommand(decision.context);
+      const request = earlier
+        ? earlier + "\nПродолжение: " + spoken
+        : spoken;
 
       const intent =
-        classify(decision.context || message.text).find(
+        classify(earlier || spoken).find(
           (key) => !decision.smart || rules[key] > 0,
         ) ?? "result";
       meta.task =
@@ -844,7 +832,7 @@ export default function plugin(bb: BbPluginApi) {
         model,
         ...(reasoningLevel ? { reasoningLevel } : {}),
         permissionMode: "accept-edits",
-        title: "Review · " + model,
+        title: reviewTitle(earlier || spoken, meta.task),
         prompt,
       });
       const input = estimateText(prompt);

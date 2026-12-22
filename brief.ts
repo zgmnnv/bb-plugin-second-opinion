@@ -13,6 +13,47 @@ export function instructions(text: string) {
 export const compareRequest = "Сопоставь выводы по предыдущей задаче.";
 export type Intent = "pr" | "research" | "selection" | "result";
 
+const titleKinds = {
+  pr: "PR",
+  research: "Исследование",
+  selection: "Выбор",
+  code: "Код",
+  design: "Архитектура",
+  other: "Проверка",
+} as const;
+export type ReviewKind = keyof typeof titleKinds;
+
+// The model is already on the review card. A thread list needs the task.
+const leadingReview = /^\s*\/(?:review|ревью)(?=\s|$)\s*/iu;
+const trailingReview = /(?:^|\s)\/(?:review|ревью)\s*$/iu;
+
+export function explicitReview(text: string) {
+  return leadingReview.test(text) || trailingReview.test(text);
+}
+
+export function withoutReviewCommand(text: string) {
+  return text.replace(leadingReview, "").replace(trailingReview, "");
+}
+
+export function reviewTitle(task: string, kind: ReviewKind) {
+  const phrase =
+    instructions(withoutReviewCommand(task))
+      .split("\n")
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .find(Boolean) ?? "";
+  const limit = 56;
+  let short = phrase;
+  if (phrase.length > limit) {
+    const head = phrase.slice(0, limit + 1);
+    const space = head.lastIndexOf(" ");
+    short = (
+      space > 24 ? head.slice(0, space) : phrase.slice(0, limit)
+    ).replace(/[,:;.\-—]+$/u, "");
+  }
+  const label = titleKinds[kind];
+  return short ? label + " · " + short : label;
+}
+
 type Independent = Exclude<Intent, "result">;
 export function classify(task: string): Independent[] {
   const q = instructions(task);
