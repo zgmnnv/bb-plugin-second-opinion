@@ -1787,7 +1787,7 @@ function Picker({
                 )}
               </div>
               {changed && selected && (
-                <p className="pt-0.5 text-muted-foreground">
+                <p className="mt-2 mb-1 text-muted-foreground">
                   Контекст и файлы · Возможна плата за API
                 </p>
               )}
