@@ -344,6 +344,13 @@ test("Smart default, Custom edits, reset and save apply only in the selected dia
     fireEvent.change(slot.getByLabelText("Изменение кода"), {
       target: { value: "4" },
     });
+    assert.equal(slot.queryByRole("button", { name: "Готово" }), null);
+    assert.equal(slot.getAllByRole("button", { name: "Сохранить" }).length, 1);
+    fireEvent.click(slot.getByRole("button", { name: "‹ Модели" }));
+    assert.equal(writes.length, 0);
+    assert.equal(slot.queryByLabelText("Изменение кода"), null);
+    fireEvent.click(slot.getByRole("button", { name: "Custom" }));
+    assert.equal(slot.getByLabelText("Изменение кода").value, "4");
     fireEvent.click(slot.getByText("Сигналы"));
     fireEvent.change(slot.getByLabelText("Сбой тестов или сборки"), {
       target: { value: "5" },

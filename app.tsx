@@ -1479,22 +1479,36 @@ function Picker({
     "inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-sm h-7 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground disabled:opacity-50";
   const rules = (
     <>
-      <div className="flex shrink-0 items-center justify-between border-b border-border p-1">
-        <button
-          type="button"
-          className={smallButton}
-          onClick={() => setEditing(false)}
-        >
-          {inline ? "‹ Модели" : "Готово"}
-        </button>
+      <div className="flex shrink-0 items-center gap-1 border-b border-border p-1">
+        {inline ? (
+          <button
+            type="button"
+            className={smallButton}
+            onClick={() => setEditing(false)}
+          >
+            ‹ Модели
+          </button>
+        ) : (
+          <span className="pl-1.5 font-medium">Настройки Custom</span>
+        )}
         <button
           type="button"
           disabled={saving}
           onClick={() => setConfig({ ...smart })}
-          className="rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
+          className="ml-auto rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
         >
           Сбросить к Smart
         </button>
+        {!inline && (
+          <Popover.Close
+            type="button"
+            aria-label="Закрыть настройки"
+            title="Закрыть настройки"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Icon name="X" className="size-3.5" aria-hidden />
+          </Popover.Close>
+        )}
       </div>
       <Rules values={config} onChange={setConfig} disabled={saving} />
     </>
