@@ -252,6 +252,7 @@ function useReview() {
     threadId,
     rpc,
     draftKey: draft.key,
+    setData,
     state:
       data?.id === threadId
         ? data?.state
@@ -360,7 +361,46 @@ function Decision({ threadId, seq }: { threadId: string; seq: number }) {
 }
 function Trigger() {
   const composer = useComposer();
-  const { state, threadId } = useReview();
+  const { state, threadId, setData } = useReview();
+  const [preview, setPreview] = useState<Model | null>();
+  const [catalog, setCatalog] = useState<{
+    providerId: string;
+    model: string;
+    label: string;
+  }>();
+  const sdk = useSdk();
+  const saved = state?.review;
+  const providerId = saved?.providerId;
+  const modelId = saved?.model;
+  const env =
+    composer.scope.kind === "thread" ? composer.scope.environmentId : null;
+  const projectId = composer.scope.projectId;
+  const label =
+    catalog && catalog.providerId === providerId && catalog.model === modelId
+      ? catalog.label
+      : undefined;
+  // Older chats only contain the provider and wire id. Resolve the display
+  // name once from bb, without loading every provider or changing settings.
+  useEffect(() => {
+    if (!providerId || !modelId || label) return;
+    let live = true;
+    const location = env
+      ? { environmentId: env }
+      : { projectId: projectId ?? undefined };
+    sdk.providers.models({ ...location, providerId }).then(
+      ({ models }) => {
+        const result = models.find((m) => m.id === modelId);
+        if (live && result?.displayName)
+          setCatalog({ providerId, model: modelId, label: result.displayName });
+      },
+      () => {
+        /* Keep the wire id visible if the catalog is offline. */
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [sdk, providerId, modelId, label, env, projectId]);
   const [open, setOpen] = useState(false);
   const { origin, target } = useModelPosition();
   const button = useRef<HTMLButtonElement>(null);
@@ -401,7 +441,10 @@ function Trigger() {
     };
   }, [open, inline]);
   useEffect(() => {
-    if (!open) setInline(false);
+    if (!open) {
+      setInline(false);
+      setPreview(undefined);
+    }
   }, [open]);
   useEffect(() => {
     if (!threadId || !state) return;
@@ -422,8 +465,10 @@ function Trigger() {
     };
   }, [composer, target, state?.child]);
   const { providers } = useProviders();
-  const selected = state?.review;
+  const pending = open && preview !== undefined;
+  const selected = pending ? preview : saved;
   const value =
+    (pending ? preview?.label : label) ??
     selected?.model
       .replace(
         /^grok-([0-9.]+)(-build-fast)?$/,
@@ -434,7 +479,8 @@ function Trigger() {
         /^(sonnet|opus|fable)-(\d+)-(\d+)$/,
         (_, family, major, minor) =>
           family[0].toUpperCase() + family.slice(1) + " " + major + "." + minor,
-      ) ?? (threadId && !state ? "…" : "Выкл.");
+      ) ??
+    (threadId && !state ? "…" : "Выкл.");
   const title =
     "review model · " +
     value +
@@ -444,7 +490,11 @@ function Trigger() {
           ? levelName(selected.reasoningLevel) + " · "
           : "") +
         (selected.mode === "custom" ? "Custom" : "Smart") +
-        (state?.status ? " · " + state.status : "")
+        (pending
+          ? " · Предпросмотр"
+          : state?.status
+            ? " · " + state.status
+            : "")
       : "");
   const control = (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -461,6 +511,7 @@ function Trigger() {
             provider={
               providers.find((p) => p.id === selected.providerId) ?? {
                 id: selected.providerId,
+                logoUrl: pending ? preview?.logoUrl : undefined,
               }
             }
             className="size-4 shrink-0"
@@ -475,11 +526,6 @@ function Trigger() {
         )}
         <span className="min-w-0 truncate">
           {selected ? value : "review model"}
-          {selected?.reasoningLevel && (
-            <span className="ml-1 text-muted-foreground">
-              {levelName(selected.reasoningLevel)}
-            </span>
-          )}
         </span>
         <Icon
           name="ChevronDown"
@@ -523,6 +569,11 @@ function Trigger() {
             dismiss={() => setOpen(false)}
             wide={layout.wide}
             onInline={setInline}
+            onPreview={setPreview}
+            onSaved={(model, next) => {
+              if (model) setCatalog(model);
+              if (threadId && next) setData({ id: threadId, state: next });
+            }}
           />
         </Popover.Content>
       </Popover.Portal>
@@ -544,7 +595,9 @@ function Rules({
   onChange: (next: Criteria) => void;
   disabled: boolean;
 }) {
-  const [advanced, setAdvanced] = useState(false);
+  const [section, setSection] = useState("Задачи");
+  const tasks = ["pr", "research", "selection", "code", "design"] as const;
+  const signals = ["risk", "failed", "change", "scale", "uncertain"] as const;
   function numeric(
     key: keyof Criteria,
     label: string,
@@ -582,12 +635,12 @@ function Rules({
   return (
     <div className="flex min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 p-1">
-        {["Критерии", "Условия"].map((label, i) => (
+        {["Задачи", "Сигналы", "Объём", "Условия"].map((label) => (
           <button
             type="button"
             key={label}
-            aria-pressed={advanced === !!i}
-            onClick={() => setAdvanced(!!i)}
+            aria-pressed={section === label}
+            onClick={() => setSection(label)}
             className="h-7 flex-1 rounded-sm hover:bg-state-hover aria-pressed:bg-state-active"
           >
             {label}
@@ -595,27 +648,30 @@ function Rules({
         ))}
       </div>
       <div
-        key={String(advanced)}
+        key={section}
         className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-1"
       >
         <fieldset disabled={disabled} className="min-w-0">
-          {!advanced ? (
+          {section === "Задачи" || section === "Сигналы" ? (
             <>
               {numeric("threshold", ...bounds.threshold)}
-              <p className="my-1 text-muted-foreground">
-                Веса от 0 до 5. Ноль отключает критерий.
+              <p className="py-0.5 text-muted-foreground">
+                Вес от 0 до 5 · 0 отключает критерий
               </p>
-              {(Object.keys(weights) as (keyof typeof weights)[]).map((k) =>
+              {(section === "Задачи" ? tasks : signals).map((k) =>
                 numeric(k, weights[k], 0, 5),
               )}
             </>
-          ) : (
+          ) : section === "Объём" ? (
             <>
               {(Object.keys(bounds) as (keyof typeof bounds)[])
                 .filter((k) => k !== "threshold")
                 .map((k) =>
                   numeric(k, bounds[k][0], bounds[k][1], bounds[k][2]),
                 )}
+            </>
+          ) : (
+            <>
               {(Object.keys(flags) as (keyof typeof flags)[]).map((k) => (
                 <label key={k} className="flex min-h-7 items-center gap-2">
                   <input
@@ -637,14 +693,6 @@ function Rules({
           )}
         </fieldset>
       </div>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => onChange({ ...smart })}
-        className="rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
-      >
-        Сбросить к Smart
-      </button>
     </div>
   );
 }
@@ -1158,10 +1206,14 @@ function Picker({
   dismiss,
   wide = false,
   onInline,
+  onPreview,
+  onSaved,
 }: {
   dismiss?: () => void;
   wide?: boolean;
   onInline?: (inline: boolean) => void;
+  onPreview?: (model: Model | null | undefined) => void;
+  onSaved?: (model: Model | undefined, next?: State) => void;
 }) {
   const c = useComposer();
   const list = useRef<HTMLDivElement>(null);
@@ -1278,6 +1330,16 @@ function Picker({
       focused.current = true;
     }
   }, [ready, models]);
+  const model = models?.[current];
+  useLayoutEffect(() => {
+    onPreview?.(
+      choice === undefined
+        ? undefined
+        : choice && model
+          ? { ...model, ...choice, mode }
+          : null,
+    );
+  }, [onPreview, choice, model, mode]);
   const close = dismiss ?? (() => c.experimental_closePopup());
   async function apply() {
     if (saving) return;
@@ -1302,8 +1364,11 @@ function Picker({
                 : {}),
           }
         : null;
-      if (threadId) await rpc.call("set", { threadId, review });
-      else if (draftKey) remember(draftKey, review);
+      const next = threadId
+        ? await rpc.call("set", { threadId, review })
+        : undefined;
+      if (draftKey) remember(draftKey, review);
+      onSaved?.(model, next);
       close();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось сохранить выбор.");
@@ -1322,7 +1387,6 @@ function Picker({
         back={() => setHistory(false)}
       />
     );
-  const model = models?.[current];
   const invalidLevel =
     !!selected?.reasoningLevel &&
     !!model &&
@@ -1423,7 +1487,14 @@ function Picker({
         >
           {inline ? "‹ Модели" : "Готово"}
         </button>
-        <strong className="truncate px-2">{model?.label ?? "Custom"}</strong>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => setConfig({ ...smart })}
+          className="rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
+        >
+          Сбросить к Smart
+        </button>
       </div>
       <Rules values={config} onChange={setConfig} disabled={saving} />
     </>
@@ -1442,6 +1513,10 @@ function Picker({
           style={{
             width: "min(336px, calc(100vw - 24px))",
             maxWidth: "100%",
+            minHeight:
+              wide && editing
+                ? "min(267px, calc(var(--radix-popover-content-available-height, 100dvh) - 2px))"
+                : undefined,
             maxHeight: dismiss
               ? undefined
               : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
@@ -1491,7 +1566,7 @@ function Picker({
 
               <div
                 ref={list}
-                className="min-h-0 overflow-y-auto overscroll-contain"
+                className="min-h-0 grow overflow-y-auto overscroll-contain"
                 style={{ maxHeight: "min(310px, 48dvh)" }}
               >
                 {!models && !error && (
@@ -1718,7 +1793,12 @@ function Picker({
             collisionPadding={8}
             sideOffset={6}
             className="z-50 flex flex-col overflow-hidden rounded-md border bg-popover text-xs text-popover-foreground shadow-md"
-            style={{ width: "332px", maxHeight: "calc(100dvh - 16px)" }}
+            // The anchor is the inner picker, without the two 1px borders.
+            style={{
+              width: "332px",
+              height: "calc(var(--radix-popover-trigger-height) + 2px)",
+              maxHeight: "calc(100dvh - 16px)",
+            }}
             onKeyDown={(e) => e.stopPropagation()}
           >
             {rules}

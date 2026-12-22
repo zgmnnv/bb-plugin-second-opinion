@@ -106,10 +106,9 @@ for (const kind of ["thread", "new-thread"])
     }
   });
 
-test("review button follows the main picker, including localized bb, and unmounts cleanly", async () => {
-  const { createElement: h } = await import("react");
+function renderReviewButton(h, options) {
   const Trigger = ui.actions[0].component;
-  const slot = renderSlot(
+  return renderSlot(
     {
       component: () =>
         h(
@@ -132,11 +131,48 @@ test("review button follows the main picker, including localized bb, and unmount
         ),
     },
     {},
-    {
-      composer: { scope: { kind: "new-thread", projectId: "p" }, selection },
-      sdk,
-    },
+    options,
   );
+}
+test("saved review button uses the provider icon and catalog name, with effort in the tooltip", async () => {
+  const { createElement: h } = await import("react");
+  const slot = renderReviewButton(h, {
+    composer: {
+      scope: {
+        kind: "thread",
+        projectId: "p",
+        threadId: "saved",
+        environmentId: "e",
+      },
+      selection,
+    },
+    sdk,
+    rpc: {
+      read: () => ({
+        review: { ...review, reasoningLevel: "high" },
+        child: false,
+        status: "",
+      }),
+    },
+  });
+  try {
+    const button = await slot.findByRole("button", {
+      name: /review model · Opus · High/,
+    });
+    assert.equal(button.textContent, "Opus");
+    assert.ok(button.querySelector('[data-provider-id="claude"]'));
+    assert.equal(button.querySelector('[data-icon="CircleCheck"]'), null);
+    assert.deepEqual(slot.inspection.composer.submits, []);
+  } finally {
+    slot.lifecycle.unmount();
+  }
+});
+test("review button follows the main picker, including localized bb, and unmounts cleanly", async () => {
+  const { createElement: h } = await import("react");
+  const slot = renderReviewButton(h, {
+    composer: { scope: { kind: "new-thread", projectId: "p" }, selection },
+    sdk,
+  });
   try {
     const picker = await slot.findByRole("button", { name: /review model/ });
     assert.ok(picker.querySelector('[data-icon="CircleCheck"]'));
@@ -308,9 +344,22 @@ test("Smart default, Custom edits, reset and save apply only in the selected dia
     fireEvent.change(slot.getByLabelText("Изменение кода"), {
       target: { value: "4" },
     });
+    fireEvent.click(slot.getByText("Сигналы"));
+    fireEvent.change(slot.getByLabelText("Сбой тестов или сборки"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(slot.getByText("Объём"));
+    fireEvent.change(slot.getByLabelText("Файлов от"), {
+      target: { value: "3" },
+    });
+    fireEvent.click(slot.getByText("Условия"));
+    fireEvent.click(slot.getByLabelText("Пропускать статусы и уточнения"));
     assert.equal(writes.length, 0);
     fireEvent.click(slot.getByText("Сохранить"));
     await waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(writes[0].review.custom.failed, 5);
+    assert.equal(writes[0].review.custom.files, 3);
+    assert.equal(writes[0].review.custom.skipRoutine, false);
     assert.equal(writes[0].threadId, "t");
     assert.equal(writes[0].review.mode, "custom");
     assert.equal(writes[0].review.custom.code, 4);
