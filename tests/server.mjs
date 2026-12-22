@@ -43,7 +43,17 @@ function setup() {
     sdk: {
       providers: {
         list: async () => [provider],
-        models: async () => ({ models: [{ id: review.model }] }),
+        models: async () => ({
+          models: [
+            {
+              id: review.model,
+              supportedReasoningEfforts: [
+                { reasoningEffort: "medium" },
+                { reasoningEffort: "high" },
+              ],
+            },
+          ],
+        }),
       },
       threads: {
         get: async () => thread,
@@ -123,6 +133,7 @@ test("one visible review for one reply, no recursion", async () => {
   assert.equal(x.calls.length, 1);
   const [c] = x.calls;
   assert.equal(c.model, review.model);
+  assert.equal("reasoningLevel" in c, false);
   assert.equal(c.providerId, review.providerId);
   assert.equal(c.permissionMode, "accept-edits");
   assert.equal(c.parentThreadId, "t");
@@ -391,7 +402,10 @@ test("one-shot overrides expire, do not enable a thread, and never override expl
   const x = setup();
   const once = (once) =>
     x.dispatch({
-      experimental_submission: { pluginId: "second-opinion", data: { once } },
+      experimental_submission: {
+        pluginId: "second-opinion",
+        data: { once },
+      },
     });
   await once("force");
   await x.idle();
@@ -591,4 +605,26 @@ test("token estimate uses complete visible response, no double counting when rep
   const summary = summarize(rows);
   assert.equal(summary.tokens, 9000);
   assert.equal(summary.estimated, null);
+});
+
+test("first message and later turns honor the chosen review effort, without fallback", async () => {
+  const x = setup();
+  const data = { ...review, reasoningLevel: "high" };
+  await x.dispatch({
+    experimental_submission: { pluginId: "second-opinion", data },
+  });
+  await x.idle();
+  assert.deepEqual((await x.read()).review, data);
+  assert.equal(x.calls[0].reasoningLevel, "high");
+  x.message.messageSeq++;
+  await x.set({ ...review, reasoningLevel: "medium" });
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls[1].reasoningLevel, "medium");
+  x.message.messageSeq++;
+  await x.set({ ...review, reasoningLevel: "unavailable" });
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 2);
+  assert.match((await x.read()).status, /Уровень рассуждения недоступен/);
 });

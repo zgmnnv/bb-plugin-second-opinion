@@ -43,10 +43,17 @@ type Mode = "smart" | "custom";
 type Choice = {
   providerId: string;
   model: string;
+  reasoningLevel?: string;
   mode?: Mode;
   custom?: Criteria;
 };
-type Model = Choice & { label: string; name: string; logoUrl?: string | null };
+type Model = Choice & {
+  levels: { id: string; label: string; description: string }[];
+  defaultLevel?: string;
+  label: string;
+  name: string;
+  logoUrl?: string | null;
+};
 type State = {
   review: Choice | null;
   status: string;
@@ -68,9 +75,147 @@ type State = {
     } | null;
   } | null;
 };
+const levelName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1);
 const popup = "select-reviewer";
 const openMenus = new WeakMap<object, () => void>();
+// Only the first submission carries the choice to the server. Keep it local to
+// this window, project and draft. Never arm "the next thread" on the server.
+const drafts = new Map<string, Choice>();
+const draftListeners = new Set<() => void>();
+function watchDraft(fn: () => void) {
+  draftListeners.add(fn);
+  return () => {
+    draftListeners.delete(fn);
+  };
+}
+function remember(key: string, choice: Choice | null) {
+  if (choice) drafts.set(key, choice);
+  else if (!drafts.delete(key)) return;
+  draftListeners.forEach((fn) => fn());
+}
+function useDraft() {
+  const c = useComposer();
+  const key =
+    c.scope.kind === "new-thread"
+      ? JSON.stringify([c.scope.projectId, c.key])
+      : null;
+  const review = useSyncExternalStore(watchDraft, () =>
+    key ? drafts.get(key) : undefined,
+  );
+  return { key, review };
+}
+
+// bb 0.52 only accepts plugin submission data via composer.submit. Use its
+// regular send path, scoped to the originating form while a choice is armed.
+// The banner stays mounted even if bb folds the action row into its overflow.
+function DraftSubmission() {
+  const c = useComposer();
+  const { key, review } = useDraft();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const sending = useRef(false);
+  const [error, setError] = useState(false);
+  useEffect(() => setError(false), [key, review]);
+  useLayoutEffect(() => {
+    if (!key || !review) return;
+    const clear = () => {
+      if (drafts.get(key) === review) remember(key, null);
+    };
+    if (c.selection?.providerId === review.providerId) {
+      clear();
+      return;
+    }
+    const unsubscribe = c.onSubmitted(clear);
+    let node = anchor.current?.parentElement;
+    // Banners can be siblings of the form. Never bind across composers.
+    while (
+      node &&
+      node !== document.body &&
+      !node.matches("form[data-promptbox]") &&
+      !node.querySelector("form[data-promptbox]")
+    )
+      node = node.parentElement;
+    const forms = node?.matches("form[data-promptbox]")
+      ? [node]
+      : node && node !== document.body
+        ? node.querySelectorAll<HTMLElement>("form[data-promptbox]")
+        : [];
+    if (forms.length !== 1) return unsubscribe;
+    const form = forms[0];
+    const send = (e: Event) => {
+      if (e.defaultPrevented || drafts.get(key) !== review) return;
+      if (c.isEmpty || c.isSubmittingBlocked || c.isSubmitting) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (sending.current) return;
+      sending.current = true;
+      setError(false);
+      c.submit({ experimental_data: review })
+        .then(clear, () => setError(true))
+        .finally(() => {
+          sending.current = false;
+        });
+    };
+    // On touch bb normally sends on pointerup before the native submit.
+    // Let a tap generate the ordinary form submit, keeping drag/cancel native.
+    function touch(e: PointerEvent) {
+      if (
+        e.pointerType === "touch" &&
+        e.target instanceof Element &&
+        e.target.closest('button[type="submit"][data-promptbox-submit-action]')
+      )
+        e.stopPropagation();
+    }
+    function enter(e: KeyboardEvent) {
+      if (
+        e.key !== "Enter" ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.shiftKey ||
+        e.altKey ||
+        e.metaKey ||
+        e.ctrlKey ||
+        !(e.target instanceof Element) ||
+        !e.target.closest(
+          '[data-promptbox-editor-content] [contenteditable="true"]',
+        ) ||
+        form.querySelector(
+          '[data-promptbox-typeahead-menu], [aria-expanded="true"]',
+        ) ||
+        window.matchMedia?.("(pointer: coarse)").matches
+      )
+        return;
+      if (e.repeat) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      send(e);
+    }
+    form.addEventListener("pointerdown", touch, true);
+    form.addEventListener("submit", send, true);
+    form.addEventListener("keydown", enter, true);
+    return () => {
+      unsubscribe();
+      form.removeEventListener("pointerdown", touch, true);
+      form.removeEventListener("submit", send, true);
+      form.removeEventListener("keydown", enter, true);
+    };
+  }, [c, key, review, c.selection?.providerId]);
+  if (!key || !review) return null;
+  return (
+    <span
+      ref={anchor}
+      hidden={!error}
+      role="alert"
+      className="text-xs text-destructive"
+    >
+      Не удалось отправить запрос. Проверьте черновик.
+    </span>
+  );
+}
+
 function useReview() {
+  const draft = useDraft();
   const { scope } = useComposer();
   const threadId = scope.kind === "thread" ? scope.threadId : null;
   const rpc = useRpc<typeof rpcContract>();
@@ -106,7 +251,13 @@ function useReview() {
   return {
     threadId,
     rpc,
-    state: data?.id === threadId ? data?.state : undefined,
+    draftKey: draft.key,
+    state:
+      data?.id === threadId
+        ? data?.state
+        : draft.review
+          ? ({ review: draft.review, status: "", child: false } as State)
+          : undefined,
   };
 }
 
@@ -212,6 +363,46 @@ function Trigger() {
   const { state, threadId } = useReview();
   const [open, setOpen] = useState(false);
   const { origin, target } = useModelPosition();
+  const button = useRef<HTMLButtonElement>(null);
+  const [inline, setInline] = useState(false);
+  const [layout, setLayout] = useState({
+    above: false,
+    offset: 6,
+    spaceLeft: false,
+    wide: false,
+  });
+  useLayoutEffect(() => {
+    if (!open) return;
+    const field = button.current?.closest("form[data-promptbox]");
+    function measure() {
+      const rect = button.current?.getBoundingClientRect();
+      if (!rect) return;
+      const { innerWidth: w, innerHeight: h } = window;
+      const box = field?.getBoundingClientRect() ?? rect;
+      const above = box.top + box.bottom > h;
+      const room = above ? rect.top : h - rect.bottom;
+      // In a very short window allow the popup to cover the trigger, leaving
+      // room for the controls and at least one full row of models.
+      const needed = Math.min(inline ? 500 : 286, h - 16);
+      setLayout({
+        above,
+        offset: Math.min(6, room - needed - 8),
+        wide: w >= 708,
+        spaceLeft: rect.left + 338 + 348 > w && rect.left >= 348,
+      });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (field) observer.observe(field);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [open, inline]);
+  useEffect(() => {
+    if (!open) setInline(false);
+  }, [open]);
   useEffect(() => {
     if (!threadId || !state) return;
     decisions.set(threadId, state);
@@ -249,12 +440,16 @@ function Trigger() {
     value +
     (selected
       ? " · " +
+        (selected.reasoningLevel
+          ? levelName(selected.reasoningLevel) + " · "
+          : "") +
         (selected.mode === "custom" ? "Custom" : "Smart") +
         (state?.status ? " · " + state.status : "")
       : "");
   const control = (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
+        ref={button}
         type="button"
         aria-label={title}
         title={title}
@@ -280,6 +475,11 @@ function Trigger() {
         )}
         <span className="min-w-0 truncate">
           {selected ? value : "review model"}
+          {selected?.reasoningLevel && (
+            <span className="ml-1 text-muted-foreground">
+              {levelName(selected.reasoningLevel)}
+            </span>
+          )}
         </span>
         <Icon
           name="ChevronDown"
@@ -289,19 +489,41 @@ function Trigger() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          data-bb-plugin="second-opinion"
           aria-label="review model"
-          side="top"
+          side={layout.above ? "top" : "bottom"}
           align="start"
-          sideOffset={6}
-          collisionPadding={8}
+          sideOffset={layout.offset}
+          collisionPadding={
+            layout.wide
+              ? {
+                  top: 8,
+                  bottom: 8,
+                  left: layout.spaceLeft ? 348 : 8,
+                  right: layout.spaceLeft ? 8 : 348,
+                }
+              : 8
+          }
+          data-bb-plugin="second-opinion"
           data-bb-plugin-root=""
           data-bb-portaled-overlay=""
-          className="z-50 overflow-y-auto overscroll-contain rounded-md border bg-popover text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=top]:slide-in-from-bottom-2 data-[side=bottom]:slide-in-from-top-2"
-          style={{ maxHeight: "var(--radix-popover-content-available-height)" }}
+          className="z-50 flex flex-col overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=top]:slide-in-from-bottom-2 data-[side=bottom]:slide-in-from-top-2"
+          style={{
+            maxHeight:
+              "min(calc(100dvh - 16px), var(--radix-popover-content-available-height, 100dvh))",
+          }}
+          onCloseAutoFocus={(e) => {
+            if (!threadId) {
+              e.preventDefault();
+              composer.focus();
+            }
+          }}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <Picker dismiss={() => setOpen(false)} />
+          <Picker
+            dismiss={() => setOpen(false)}
+            wide={layout.wide}
+            onInline={setInline}
+          />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -322,6 +544,7 @@ function Rules({
   onChange: (next: Criteria) => void;
   disabled: boolean;
 }) {
+  const [advanced, setAdvanced] = useState(false);
   function numeric(
     key: keyof Criteria,
     label: string,
@@ -357,45 +580,72 @@ function Rules({
     );
   }
   return (
-    <fieldset disabled={disabled} className="min-w-0">
-      {numeric("threshold", ...bounds.threshold)}
-      <p className="my-1 text-muted-foreground">
-        Веса от 0 до 5. Ноль отключает критерий.
-      </p>
-      {(Object.keys(weights) as (keyof typeof weights)[]).map((k) =>
-        numeric(k, weights[k], 0, 5),
-      )}
-      <details className="mt-1 border-t border-border py-1">
-        <summary className="cursor-pointer py-1 font-medium">
-          Дополнительные условия
-        </summary>
-        {(Object.keys(bounds) as (keyof typeof bounds)[])
-          .filter((k) => k !== "threshold")
-          .map((k) => numeric(k, bounds[k][0], bounds[k][1], bounds[k][2]))}
-        {(Object.keys(flags) as (keyof typeof flags)[]).map((k) => (
-          <label key={k} className="flex min-h-7 items-center gap-2">
-            <input
-              type="checkbox"
-              checked={values[k]}
-              onChange={(e) => onChange({ ...values, [k]: e.target.checked })}
-            />
-            {flags[k]}
-          </label>
+    <div className="flex min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-1 p-1">
+        {["Критерии", "Условия"].map((label, i) => (
+          <button
+            type="button"
+            key={label}
+            aria-pressed={advanced === !!i}
+            onClick={() => setAdvanced(!!i)}
+            className="h-7 flex-1 rounded-sm hover:bg-state-hover aria-pressed:bg-state-active"
+          >
+            {label}
+          </button>
         ))}
-        {values.notify && (
-          <p className="text-muted-foreground">
-            Ответ основной модели может расходовать дополнительные токены.
-          </p>
-        )}
-      </details>
+      </div>
+      <div
+        key={String(advanced)}
+        className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-1"
+      >
+        <fieldset disabled={disabled} className="min-w-0">
+          {!advanced ? (
+            <>
+              {numeric("threshold", ...bounds.threshold)}
+              <p className="my-1 text-muted-foreground">
+                Веса от 0 до 5. Ноль отключает критерий.
+              </p>
+              {(Object.keys(weights) as (keyof typeof weights)[]).map((k) =>
+                numeric(k, weights[k], 0, 5),
+              )}
+            </>
+          ) : (
+            <>
+              {(Object.keys(bounds) as (keyof typeof bounds)[])
+                .filter((k) => k !== "threshold")
+                .map((k) =>
+                  numeric(k, bounds[k][0], bounds[k][1], bounds[k][2]),
+                )}
+              {(Object.keys(flags) as (keyof typeof flags)[]).map((k) => (
+                <label key={k} className="flex min-h-7 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={values[k]}
+                    onChange={(e) =>
+                      onChange({ ...values, [k]: e.target.checked })
+                    }
+                  />
+                  {flags[k]}
+                </label>
+              ))}
+              {values.notify && (
+                <p className="text-muted-foreground">
+                  Ответ основной модели может расходовать дополнительные токены.
+                </p>
+              )}
+            </>
+          )}
+        </fieldset>
+      </div>
       <button
         type="button"
+        disabled={disabled}
         onClick={() => onChange({ ...smart })}
         className="rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
       >
         Сбросить к Smart
       </button>
-    </fieldset>
+    </div>
   );
 }
 
@@ -589,9 +839,9 @@ function HistoryPanel({
   return (
     <div
       style={{ width: "min(335px, calc(100vw - 24px))" }}
-      className="text-xs"
+      className="min-h-0 max-w-full overflow-y-auto overscroll-contain text-xs"
     >
-      <div className="flex items-center justify-between border-b border-border p-1">
+      <div className="sticky top-0 z-10 flex items-center justify-between bg-popover border-b border-border p-1">
         <button type="button" className={smallButton} onClick={back}>
           ‹ review model
         </button>
@@ -682,7 +932,7 @@ function HistoryPanel({
                   <summary className="cursor-pointer">
                     {data.sharing ? "Состав отправки" : "Пример на данных чата"}
                   </summary>
-                  <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">
+                  <pre className="whitespace-pre-wrap break-all text-xs">
                     {JSON.stringify(data.preview, null, 2)}
                   </pre>
                 </details>
@@ -782,7 +1032,7 @@ function HistoryPanel({
               {data.enabled ? "Событий пока нет" : "История отключена"}
             </p>
           )}
-          <div className="max-h-72 overflow-y-auto overscroll-contain">
+          <div>
             {data.rows.slice(0, limit).map((row) => (
               <div
                 key={row.id}
@@ -904,16 +1154,26 @@ function HistoryPanel({
   );
 }
 
-function Picker({ dismiss }: { dismiss?: () => void }) {
+function Picker({
+  dismiss,
+  wide = false,
+  onInline,
+}: {
+  dismiss?: () => void;
+  wide?: boolean;
+  onInline?: (inline: boolean) => void;
+}) {
   const c = useComposer();
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
   const [tab, setTab] = useState<string>();
-  const { threadId, rpc, state } = useReview();
+  const { threadId, rpc, state, draftKey } = useReview();
   const [modeOverride, setMode] = useState<Mode>();
   const [draft, setConfig] = useState<Criteria>();
   const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(false);
+  const inline = editing && !wide;
+  useLayoutEffect(() => onInline?.(inline), [inline, onInline]);
   const mode = modeOverride ?? state?.review?.mode ?? "smart";
   const config = draft ?? state?.review?.custom ?? smart;
   const sdk = useSdk();
@@ -964,6 +1224,12 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
                 label: m.displayName || m.id,
                 name: p.displayName,
                 logoUrl: p.logoUrl,
+                levels: (m.supportedReasoningEfforts ?? []).map((level) => ({
+                  id: level.reasoningEffort,
+                  label: level.label || levelName(level.reasoningEffort),
+                  description: level.description,
+                })),
+                defaultLevel: m.defaultReasoningEffort,
               }));
             } catch {
               return [];
@@ -984,7 +1250,7 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
     setConfig(undefined);
     setEditing(false);
     setChoice(undefined);
-  }, [threadId]);
+  }, [threadId, draftKey]);
   const groups = Array.from(
     new Map(models?.map((m) => [m.providerId, m])).values(),
   );
@@ -993,14 +1259,22 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
     (current >= 0 ? selected?.providerId : undefined) ??
     groups[0]?.providerId;
   const visible = models?.filter((m) => m.providerId === active);
+  const grid = (visible?.length ?? 0) > 5;
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+    list.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [active, inline]);
   const ready = !threadId || !!state;
   useEffect(() => {
     if (!ready || focused.current || !list.current || !models) return;
     const first =
       list.current.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
-      list.current.querySelector<HTMLButtonElement>("button");
+      list.current.querySelector<HTMLButtonElement>('[role="option"]');
     if (first) {
       first.focus({ preventScroll: true });
+      if (selected) first.scrollIntoView?.({ block: "nearest" });
       focused.current = true;
     }
   }, [ready, models]);
@@ -1018,6 +1292,9 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
         ? {
             providerId: selected.providerId,
             model: selected.model,
+            ...(selected.reasoningLevel
+              ? { reasoningLevel: selected.reasoningLevel }
+              : {}),
             ...(mode === "custom"
               ? { mode, custom: config }
               : state?.review?.custom
@@ -1026,7 +1303,7 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
           }
         : null;
       if (threadId) await rpc.call("set", { threadId, review });
-      else if (review) await c.submit({ experimental_data: review });
+      else if (draftKey) remember(draftKey, review);
       close();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось сохранить выбор.");
@@ -1045,17 +1322,22 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
         back={() => setHistory(false)}
       />
     );
+  const model = models?.[current];
+  const invalidLevel =
+    !!selected?.reasoningLevel &&
+    !!model &&
+    !model.levels.some((l) => l.id === selected.reasoningLevel);
   const blocked =
     saving ||
+    invalidLevel ||
     (!!threadId && !state) ||
-    (!!selected && current < 0) ||
-    (!threadId && !!selected && (c.isEmpty || c.isSubmittingBlocked));
+    (!!selected && current < 0);
   const warning =
     state?.status && /не удалось|пропущено/i.test(state.status)
       ? state.status
       : null;
   const unchanged =
-    !!threadId &&
+    state?.review?.reasoningLevel === selected?.reasoningLevel &&
     state?.review?.model === selected?.model &&
     state?.review?.providerId === selected?.providerId &&
     (!selected ||
@@ -1072,7 +1354,21 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
     let next: number;
     if (e.key === "Home") next = 0;
     else if (e.key === "End") next = items.length - 1;
-    else if (e.key === (tabs ? "ArrowRight" : "ArrowDown"))
+    else if (
+      !tabs &&
+      grid &&
+      ["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp"].includes(e.key)
+    ) {
+      const delta =
+        e.key === "ArrowDown"
+          ? 2
+          : e.key === "ArrowUp"
+            ? -2
+            : e.key === "ArrowLeft"
+              ? -1
+              : 1;
+      next = (index + delta + items.length) % items.length;
+    } else if (e.key === (tabs ? "ArrowRight" : "ArrowDown"))
       next = (index + 1) % items.length;
     else if (e.key === (tabs ? "ArrowLeft" : "ArrowUp"))
       next = (index - 1 + items.length) % items.length;
@@ -1081,252 +1377,355 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
     items[next].focus();
     if (tabs) items[next].click();
   }
-  function option(item: Model | null) {
-    const checked = item
-      ? item.providerId === selected?.providerId &&
-        item.model === selected.model
-      : !selected;
-    const label = item?.label ?? "Выкл.";
+  function option(item: Model) {
+    const checked =
+      item.providerId === selected?.providerId && item.model === selected.model;
     return (
       <button
-        key={item?.model ?? "off"}
+        key={item.model}
         type="button"
         role="option"
         aria-selected={checked}
-        title={item ? item.name + " · " + item.model : "Отключить ревью"}
+        title={item.name + " · " + item.label + " · " + item.model}
         tabIndex={
           checked ||
-          (item === visible?.[0] && selected && selected.providerId !== active)
+          (item === visible?.[0] &&
+            (!selected || selected.providerId !== active || !model))
             ? 0
             : -1
         }
         disabled={saving || !ready}
         onClick={() => {
           setError("");
-          setChoice(item);
+          if (!checked)
+            setChoice({ providerId: item.providerId, model: item.model });
           setEditing(false);
         }}
-        className="relative flex w-full cursor-default select-none items-center justify-between gap-3 rounded-sm px-2 py-[0.3125rem] text-left text-xs outline-none transition-colors hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground active:bg-state-active disabled:opacity-50 max-md:pointer-coarse:py-2"
+        className="relative flex w-full cursor-default select-none items-center justify-between gap-1 rounded-sm px-2 py-[0.3125rem] aria-selected:bg-state-active text-left text-xs outline-none transition-colors hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground active:bg-state-active disabled:opacity-50 max-md:pointer-coarse:py-2"
       >
-        <span className="flex min-w-0 items-center gap-2">
-          {item ? null : (
-            <Icon
-              name="EyeOff"
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-          )}
-          <span className="truncate">{label}</span>
-        </span>
+        <span className="truncate">{item.label}</span>
         {checked && (
           <Icon name="Check" className="size-3.5 shrink-0" aria-hidden />
         )}
       </button>
     );
   }
-  const changed = threadId ? !unchanged : !!selected;
-  const showFooter = changed || warning || error || (!threadId && c.isEmpty);
-  return (
-    <div
-      style={{ width: "min(274px, calc(100vw - 24px))", maxWidth: "100%" }}
-      className="text-xs"
-    >
-      {!editing && groups.length > 0 && (
-        <div
-          role="tablist"
-          aria-label="Провайдер ревью"
-          onKeyDown={(e) => navigate(e, true)}
-          className="flex gap-1 overflow-x-auto border-b border-border p-1"
+  const changed = !unchanged;
+  const segment =
+    "inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-sm h-7 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground disabled:opacity-50";
+  const rules = (
+    <>
+      <div className="flex shrink-0 items-center justify-between border-b border-border p-1">
+        <button
+          type="button"
+          className={smallButton}
+          onClick={() => setEditing(false)}
         >
-          {groups.map((p) => (
-            <button
-              type="button"
-              key={p.providerId}
-              title={p.name}
-              role="tab"
-              aria-selected={active === p.providerId}
-              tabIndex={active === p.providerId ? 0 : -1}
-              className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-xs font-medium text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring aria-selected:bg-state-active aria-selected:text-foreground max-md:pointer-coarse:h-9"
-              onClick={() => {
-                setTab(p.providerId);
-                setChoice(undefined);
-                setError("");
-              }}
-              disabled={saving}
-            >
-              <ProviderIcon
-                providerKind="agent"
-                provider={{ id: p.providerId, logoUrl: p.logoUrl }}
-                className="size-4 shrink-0"
-                aria-hidden
-              />
-              <span className="min-w-0 truncate">{p.name.split(" · ")[0]}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {!models && !error && (
-        <div role="status" className="px-3 py-2 text-muted-foreground">
-          Загрузка моделей…
-        </div>
-      )}
-      {models?.length === 0 && (
-        <div className="px-3 py-2 text-muted-foreground">
-          Нет доступных моделей.
-        </div>
-      )}
-      {ready && selected && models && current < 0 && (
-        <p className="px-3 py-1 text-muted-foreground">
-          {selected.model} недоступна
-        </p>
-      )}
-      <div
-        ref={list}
-        hidden={editing}
-        role="listbox"
-        aria-label="review model"
-        onKeyDown={(e) => navigate(e)}
-        className="p-1"
-      >
-        <div className="max-h-48 overflow-y-auto overscroll-contain">
-          {visible?.map(option)}
-        </div>
-        {!!visible?.length && <div className="my-1 h-px bg-border" />}
-        {option(null)}
+          {inline ? "‹ Модели" : "Готово"}
+        </button>
+        <strong className="truncate px-2">{model?.label ?? "Custom"}</strong>
       </div>
-      {selected && (
-        <div className="border-t border-border px-2 py-1.5">
-          <div
-            className="flex items-center gap-1"
-            role="group"
-            aria-label="Режим ревью"
-          >
-            {(["smart", "custom"] as const).map((key) => (
-              <button
-                type="button"
-                key={key}
-                aria-pressed={mode === key}
-                disabled={saving}
-                className="h-7 flex-1 rounded-sm text-xs font-medium text-muted-foreground hover:bg-state-hover aria-pressed:bg-state-active aria-pressed:text-foreground"
-                onClick={() => {
-                  setMode(key);
-                  setEditing(
-                    key === "custom" && (mode !== "custom" || !editing),
-                  );
-                }}
-              >
-                {key === "smart" ? "Smart" : "Custom"}
-              </button>
-            ))}
-            {mode === "custom" && (
-              <button
-                type="button"
-                aria-expanded={editing}
-                aria-label="Критерии"
-                className="rounded-sm p-1 hover:bg-state-hover"
-                onClick={() => setEditing(!editing)}
-              >
-                <Icon
-                  name={editing ? "ChevronUp" : "ChevronDown"}
-                  className="size-4"
-                />
-              </button>
-            )}
-          </div>
-          {mode === "custom" && editing ? (
-            <div className="mt-1 max-h-64 overflow-y-auto overscroll-contain pr-1">
-              <Rules values={config} disabled={saving} onChange={setConfig} />
-            </div>
+      <Rules values={config} onChange={setConfig} disabled={saving} />
+    </>
+  );
+  const level = model?.levels.find((l) => l.id === model.defaultLevel);
+  return (
+    <Popover.Root
+      open={editing && !inline}
+      onOpenChange={(show) => {
+        if (show) setMode("custom");
+        setEditing(show);
+      }}
+    >
+      <Popover.Anchor asChild>
+        <div
+          style={{
+            width: "min(336px, calc(100vw - 24px))",
+            maxWidth: "100%",
+            maxHeight: dismiss
+              ? undefined
+              : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
+          }}
+          className="flex min-h-0 flex-col text-xs"
+        >
+          {inline ? (
+            rules
           ) : (
-            <div className="mt-1 text-muted-foreground">
-              {mode === "smart"
-                ? "Проверяет важные задачи автоматически"
-                : "Порог запуска · " + config.threshold}
-              {threadId && !changed && !c.isEmpty && !c.isRunning && (
+            <>
+              {groups.length > 0 && (
                 <div
-                  className="mt-1 flex items-center gap-1 border-t border-border pt-1"
-                  role="group"
-                  aria-label="Отправить это сообщение"
+                  role="tablist"
+                  aria-label="Провайдер ревью"
+                  onKeyDown={(e) => navigate(e, true)}
+                  className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-1"
                 >
-                  {(["force", "skip"] as const).map((once) => (
+                  {groups.map((p) => (
                     <button
-                      key={once}
                       type="button"
-                      disabled={blocked || c.isSubmittingBlocked}
-                      className="flex-1 rounded-sm py-1 text-foreground hover:bg-state-hover disabled:opacity-50"
-                      title="Отправить только этот запрос. Настройки чата сохранятся."
-                      onClick={async () => {
-                        setSaving(true);
-                        try {
-                          await c.submit({ experimental_data: { once } });
-                          close();
-                        } catch {
-                          setError("Проверьте, отправлено ли сообщение.");
-                        } finally {
-                          setSaving(false);
-                        }
+                      key={p.providerId}
+                      title={p.name}
+                      role="tab"
+                      aria-selected={active === p.providerId}
+                      tabIndex={active === p.providerId ? 0 : -1}
+                      className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-xs font-medium text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring aria-selected:bg-state-active aria-selected:text-foreground max-md:pointer-coarse:h-9"
+                      onClick={() => {
+                        setTab(p.providerId);
+                        setEditing(false);
+                        setError("");
                       }}
+                      disabled={saving}
                     >
-                      {once === "force" ? "Отправить с ревью" : "Без ревью →"}
+                      <ProviderIcon
+                        providerKind="agent"
+                        provider={{ id: p.providerId, logoUrl: p.logoUrl }}
+                        className="size-4 shrink-0"
+                        aria-hidden
+                      />
+                      <span className="min-w-0 truncate">
+                        {p.name.split(" · ")[0]}
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
-            </div>
-          )}
-        </div>
-      )}
-      {state && !editing && <LastRun state={state} close={close} />}
-      {threadId && !editing && !changed && (
-        <button
-          type="button"
-          className="flex w-full items-center justify-between border-t border-border px-2.5 py-2 text-left hover:bg-state-hover"
-          onClick={() => setHistory(true)}
-        >
-          {state?.last?.phase === "завершено"
-            ? "История и оценка ревью"
-            : "История и статистика"}
-          <Icon name="ChevronRight" className="size-3.5" aria-hidden />
-        </button>
-      )}
-      {showFooter && (
-        <div className="flex flex-col gap-1.5 border-t border-border px-2.5 py-2">
-          {(error || warning) && (
-            <div role="alert" className="text-destructive">
-              {error || warning}
-            </div>
-          )}
-          {!threadId && c.isEmpty && (
-            <span className="text-muted-foreground">
-              Сначала напишите запрос.
-            </span>
-          )}
-          {changed && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {selected
-                  ? "Контекст и доступ к файлам. Возможна плата за API."
-                  : "Со следующего запроса"}
-              </span>
-              <button
-                type="button"
-                disabled={blocked}
-                onClick={apply}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground px-2 text-xs font-medium text-background outline-none transition-colors hover:bg-foreground/90 focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+
+              <div
+                ref={list}
+                className="min-h-0 overflow-y-auto overscroll-contain"
+                style={{ maxHeight: "min(310px, 48dvh)" }}
               >
-                {saving
-                  ? "…"
-                  : threadId
-                    ? selected
-                      ? "Сохранить"
-                      : "Отключить"
-                    : "Начать"}
-              </button>
+                {!models && !error && (
+                  <div
+                    role="status"
+                    className="px-3 py-2 text-muted-foreground"
+                  >
+                    Загрузка моделей…
+                  </div>
+                )}
+                {models?.length === 0 && (
+                  <div className="px-3 py-2 text-muted-foreground">
+                    Нет доступных моделей.
+                  </div>
+                )}
+                <div
+                  role="listbox"
+                  aria-label="review model"
+                  onKeyDown={(e) => navigate(e)}
+                  className="grid p-1"
+                  style={{
+                    gridTemplateColumns: grid
+                      ? "repeat(2,minmax(0,1fr))"
+                      : "minmax(0,1fr)",
+                  }}
+                >
+                  {visible?.map(option)}
+                </div>
+                {selected &&
+                  threadId &&
+                  !changed &&
+                  !c.isEmpty &&
+                  !c.isRunning && (
+                    <div
+                      className="mt-1 flex items-center gap-1 border-t border-border pt-1"
+                      role="group"
+                      aria-label="Отправить это сообщение"
+                    >
+                      {(["force", "skip"] as const).map((once) => (
+                        <button
+                          key={once}
+                          type="button"
+                          disabled={blocked || c.isSubmittingBlocked}
+                          className="flex-1 rounded-sm py-1 text-foreground hover:bg-state-hover disabled:opacity-50"
+                          title="Отправить только этот запрос. Настройки чата сохранятся."
+                          onClick={async () => {
+                            setSaving(true);
+                            try {
+                              await c.submit({ experimental_data: { once } });
+                              close();
+                            } catch {
+                              setError("Проверьте, отправлено ли сообщение.");
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                        >
+                          {once === "force"
+                            ? "Отправить с ревью"
+                            : "Без ревью →"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                {state && threadId && <LastRun state={state} close={close} />}
+                {threadId && !changed && (
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between border-t border-border px-2.5 py-2 text-left hover:bg-state-hover"
+                    onClick={() => setHistory(true)}
+                  >
+                    {state?.last?.phase === "завершено"
+                      ? "История и оценка ревью"
+                      : "История и статистика"}
+                    <Icon
+                      name="ChevronRight"
+                      className="size-3.5"
+                      aria-hidden
+                    />
+                  </button>
+                )}
+              </div>
+              <div
+                className="flex shrink-0 items-center gap-1 border-t border-border p-1"
+                role="group"
+                aria-label="Режим ревью"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!selected}
+                  className={segment}
+                  disabled={!ready || saving}
+                  onClick={() => {
+                    setChoice(null);
+                    setError("");
+                    setEditing(false);
+                  }}
+                >
+                  <Icon name="EyeOff" className="size-3.5" aria-hidden /> Выкл.
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!!selected && mode === "smart"}
+                  className={segment}
+                  disabled={!selected || saving}
+                  title="Проверять важные задачи автоматически"
+                  onClick={() => {
+                    setMode("smart");
+                    setEditing(false);
+                  }}
+                >
+                  Smart
+                </button>
+                <Popover.Trigger
+                  type="button"
+                  aria-pressed={!!selected && mode === "custom"}
+                  disabled={!selected || saving}
+                  className={segment}
+                  title="Изменить критерии ревью"
+                >
+                  Custom{" "}
+                  <Icon name="ChevronRight" className="size-3.5" aria-hidden />
+                </Popover.Trigger>
+              </div>
+            </>
+          )}
+          {(error ||
+            warning ||
+            invalidLevel ||
+            (selected && models && !model)) && (
+            <div
+              role="alert"
+              className="shrink-0 truncate px-2 py-1 text-destructive"
+              title={error || warning || undefined}
+            >
+              {error ||
+                (invalidLevel
+                  ? "Уровень недоступен. Выберите другой."
+                  : selected && models && !model
+                    ? selected.model + " недоступна"
+                    : warning)}
             </div>
           )}
+          {changed || (selected && model?.levels.length) || invalidLevel ? (
+            <div className="shrink-0 border-t border-border px-2 py-1">
+              <div className="flex min-h-7 items-center justify-between gap-2">
+                {selected && model && (model.levels.length || invalidLevel) ? (
+                  <label className="flex min-w-0 items-center gap-1 text-muted-foreground">
+                    <span>Глубина</span>
+                    <select
+                      aria-label="Уровень рассуждения"
+                      className="h-7 min-w-0 cursor-pointer rounded-sm bg-popover px-1 text-xs font-medium text-foreground hover:bg-state-hover"
+                      value={selected.reasoningLevel ?? ""}
+                      title={
+                        model.levels.find(
+                          (l) => l.id === selected.reasoningLevel,
+                        )?.description || "По умолчанию для " + model.label
+                      }
+                      disabled={saving}
+                      onChange={(e) => {
+                        const { providerId, model } = selected;
+                        setChoice({
+                          providerId,
+                          model,
+                          ...(e.target.value
+                            ? { reasoningLevel: e.target.value }
+                            : {}),
+                        });
+                      }}
+                    >
+                      <option value="">
+                        {level ? "Авто · " + level.label : "По умолчанию"}
+                      </option>
+                      {invalidLevel && (
+                        <option disabled value={selected.reasoningLevel}>
+                          {selected.reasoningLevel}
+                        </option>
+                      )}
+                      {model.levels.map((l) => (
+                        <option key={l.id} value={l.id} title={l.description}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <span className="min-w-0 truncate text-muted-foreground">
+                    {selected ? model?.label : "Со следующего запроса"}
+                  </span>
+                )}
+                {changed ? (
+                  <button
+                    type="button"
+                    disabled={blocked}
+                    onClick={apply}
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground px-2 text-xs font-medium text-background outline-none hover:bg-foreground/90 focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+                  >
+                    {saving ? "…" : selected ? "Сохранить" : "Отключить"}
+                  </button>
+                ) : (
+                  <span className="truncate text-muted-foreground">
+                    {model?.label}
+                  </span>
+                )}
+              </div>
+              {changed && selected && (
+                <p className="pt-0.5 text-muted-foreground">
+                  Контекст и файлы · Возможна плата за API
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
+      </Popover.Anchor>
+      {editing && !inline && (
+        <Popover.Portal>
+          <Popover.Content
+            aria-label="Критерии Custom"
+            data-bb-plugin="second-opinion"
+            data-bb-plugin-root=""
+            data-bb-portaled-overlay=""
+            side="right"
+            align="center"
+            collisionPadding={8}
+            sideOffset={6}
+            className="z-50 flex flex-col overflow-hidden rounded-md border bg-popover text-xs text-popover-foreground shadow-md"
+            style={{ width: "332px", maxHeight: "calc(100dvh - 16px)" }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {rules}
+          </Popover.Content>
+        </Popover.Portal>
       )}
-    </div>
+    </Popover.Root>
   );
 }
 export default definePluginApp((app) => {
@@ -1342,6 +1741,9 @@ export default definePluginApp((app) => {
     id: "second-opinion",
     scopes: ["thread", "new-thread"],
     actions: [{ id: "review", component: Trigger }],
+    banners: [
+      { id: "first-submit", chrome: "bare", component: DraftSubmission },
+    ],
     experimental_popups: [
       { id: popup, label: "review model", component: () => <Picker /> },
     ],

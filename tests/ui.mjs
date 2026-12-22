@@ -58,7 +58,12 @@ for (const kind of ["thread", "new-thread"])
       {},
       {
         composer: {
-          scope: { kind, projectId: "p", threadId: "t", environmentId: "e" },
+          scope: {
+            kind,
+            projectId: "preselect",
+            threadId: "t",
+            environmentId: "e",
+          },
           text: "Hello",
           selection,
         },
@@ -86,16 +91,16 @@ for (const kind of ["thread", "new-thread"])
       assert.equal(option.getAttribute("aria-selected"), "true");
       assert.ok(option.querySelector('[data-icon="Check"]'));
       assert.equal(saved.length, 0);
-      fireEvent.click(
-        await slot.findByText(kind === "thread" ? "Сохранить" : "Начать"),
-      );
-      await waitFor(() =>
-        kind === "thread"
-          ? assert.deepEqual(saved, [{ threadId: "t", review }])
-          : assert.deepEqual(slot.inspection.composer.submits, [
-              { experimental_data: review },
-            ]),
-      );
+      fireEvent.click(await slot.findByText("Сохранить"));
+      if (kind === "thread")
+        await waitFor(() =>
+          assert.deepEqual(saved, [{ threadId: "t", review }]),
+        );
+      else {
+        assert.equal(slot.inspection.composer.draft.text, "Hello");
+        assert.equal(saved.length, 0);
+      }
+      assert.deepEqual(slot.inspection.composer.submits, []);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -185,9 +190,7 @@ test("disable uses an explicit action and never sends a prompt", async () => {
       document.activeElement === select,
       document.activeElement?.tagName,
     );
-    fireEvent.keyDown(select, { key: "ArrowDown" });
-    const off = slot.getByRole("option", { name: "Выкл." });
-    assert.ok(document.activeElement === off);
+    const off = slot.getByRole("button", { name: "Выкл." });
     fireEvent.click(off);
     assert.equal(writes.length, 0);
     fireEvent.click(slot.getByText("Отключить"));
@@ -561,3 +564,178 @@ test("history panel rates a review, previews consent and confirms deletion", asy
     slot.lifecycle.unmount();
   }
 });
+
+const levelsSdk = {
+  providers: {
+    list: sdk.providers.list,
+    models: async () => ({
+      models: [
+        {
+          id: "opus",
+          displayName: "Opus",
+          defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: [
+            { reasoningEffort: "medium" },
+            { reasoningEffort: "high" },
+            { reasoningEffort: "stronger", label: "Very High" },
+          ],
+        },
+        { id: "other", displayName: "Other", supportedReasoningEfforts: [] },
+      ],
+    }),
+  },
+};
+function draftPicker(projectId, text = "") {
+  return renderSlot(
+    ui.experimental_popups[0],
+    {},
+    {
+      composer: { scope: { kind: "new-thread", projectId }, selection, text },
+      sdk: levelsSdk,
+    },
+  );
+}
+test("effort is model-specific, and can be reset to the provider default", async () => {
+  const slot = draftPicker("levels");
+  try {
+    const opus = await slot.findByRole("option", { name: "Opus" });
+    fireEvent.click(opus);
+    const effort = slot.getByRole("combobox", { name: "Уровень рассуждения" });
+    assert.deepEqual(
+      Array.from(effort.options, (o) => o.value),
+      ["", "medium", "high", "stronger"],
+    );
+    fireEvent.change(effort, { target: { value: "stronger" } });
+    assert.equal(effort.value, "stronger");
+    fireEvent.click(slot.getByRole("option", { name: "Other" }));
+    assert.equal(slot.queryByRole("combobox"), null);
+    fireEvent.click(opus);
+    assert.equal(slot.getByRole("combobox").value, "");
+  } finally {
+    slot.lifecycle.unmount();
+  }
+});
+for (const method of ["Enter", "submit", "off"]) {
+  test(
+    "empty draft can save, reopen, and use review only for its own first send via " +
+      method,
+    async () => {
+      const { createElement: h } = await import("react");
+      const projectId = "new-" + method;
+      let slot = draftPicker(projectId);
+      try {
+        fireEvent.click(await slot.findByRole("option", { name: "Opus" }));
+        fireEvent.change(slot.getByRole("combobox"), {
+          target: { value: "high" },
+        });
+        fireEvent.click(slot.getByText("Сохранить"));
+        assert.deepEqual(slot.inspection.composer.submits, []);
+        assert.equal(slot.inspection.composer.draft.text, "");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+      slot = draftPicker(projectId + "-other");
+      try {
+        assert.equal(
+          (await slot.findByRole("option", { name: "Opus" })).getAttribute(
+            "aria-selected",
+          ),
+          "false",
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+      slot = draftPicker(projectId);
+      try {
+        assert.equal(
+          (await slot.findByRole("option", { name: "Opus" })).getAttribute(
+            "aria-selected",
+          ),
+          "true",
+        );
+        assert.equal(slot.getByRole("combobox").value, "high");
+        if (method === "off") {
+          fireEvent.click(slot.getByRole("button", { name: "Выкл." }));
+          fireEvent.click(slot.getByText("Отключить"));
+        }
+      } finally {
+        slot.lifecycle.unmount();
+      }
+      const options = {
+        composer: {
+          scope: { kind: "new-thread", projectId },
+          selection,
+          text: "Do it",
+        },
+        sdk: levelsSdk,
+      };
+      slot = renderSlot(
+        {
+          component: () =>
+            h(
+              "div",
+              {},
+              h(ui.banners[0].component),
+              h(
+                "form",
+                { "data-promptbox": "" },
+                h(
+                  "div",
+                  { "data-promptbox-editor-content": "" },
+                  h("div", { role: "textbox", contentEditable: true }),
+                ),
+              ),
+            ),
+        },
+        {},
+        options,
+      );
+      try {
+        const editor = slot.getByRole("textbox");
+        const form = editor.closest("form");
+        for (const flag of [
+          "shiftKey",
+          "ctrlKey",
+          "metaKey",
+          "altKey",
+          "isComposing",
+        ]) {
+          assert.equal(
+            fireEvent.keyDown(editor, { key: "Enter", [flag]: true }),
+            true,
+          );
+        }
+        const typeahead = document.createElement("div");
+        typeahead.dataset.promptboxTypeaheadMenu = "";
+        form.append(typeahead);
+        assert.equal(fireEvent.keyDown(editor, { key: "Enter" }), true);
+        typeahead.remove();
+        assert.deepEqual(slot.inspection.composer.submits, []);
+        const native =
+          method === "submit"
+            ? fireEvent.submit(form)
+            : fireEvent.keyDown(editor, { key: "Enter" });
+        assert.equal(native, method === "off");
+        assert.deepEqual(
+          slot.inspection.composer.submits,
+          method === "off"
+            ? []
+            : [{ experimental_data: { ...review, reasoningLevel: "high" } }],
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+      slot = draftPicker(projectId);
+      try {
+        assert.equal(
+          (await slot.findByRole("option", { name: "Opus" })).getAttribute(
+            "aria-selected",
+          ),
+          "false",
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+}

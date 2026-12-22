@@ -53,6 +53,7 @@ const criteria = z
 const choice = z.object({
   providerId: z.string().min(1),
   model: z.string().min(1),
+  reasoningLevel: z.string().min(1).optional(),
   mode: policy.optional(),
   custom: criteria.optional(),
 });
@@ -772,6 +773,7 @@ export default function plugin(bb: BbPluginApi) {
               ? prompt
               : lastAssistantText,
             facts.changes,
+            ...(selected.reasoningLevel ? [selected.reasoningLevel] : []),
           ]),
         )
         .digest("hex");
@@ -793,15 +795,26 @@ export default function plugin(bb: BbPluginApi) {
           p.available &&
           p.capabilities.permissionModes.includes("accept-edits"),
       );
-      if (
-        !available ||
-        !(
-          await bb.sdk.providers.models({ providerId, environmentId })
-        ).models.some((m) => m.id === model)
-      )
+      const reviewer = available
+        ? (
+            await bb.sdk.providers.models({ providerId, environmentId })
+          ).models.find((m) => m.id === model)
+        : undefined;
+      if (!reviewer)
         return await stop(
           "unavailable",
           "Модель недоступна. Ревью пропущено без замены.",
+        );
+      const { reasoningLevel } = selected;
+      if (
+        reasoningLevel &&
+        !reviewer.supportedReasoningEfforts?.some(
+          (option) => option.reasoningEffort === reasoningLevel,
+        )
+      )
+        return await stop(
+          "unavailable",
+          "Уровень рассуждения недоступен. Ревью пропущено без замены.",
         );
       const current = await bb.sdk.threads.get({ threadId: id });
       const latest = await get(id);
@@ -811,6 +824,7 @@ export default function plugin(bb: BbPluginApi) {
         current.archivedAt ||
         current.parentThreadId ||
         latest?.model !== model ||
+        latest.reasoningLevel !== reasoningLevel ||
         latest.mode !== selected.mode ||
         settingsKey(latest.custom ?? smart) !==
           settingsKey(selected.custom ?? smart) ||
@@ -828,6 +842,7 @@ export default function plugin(bb: BbPluginApi) {
           mode === "custom" && selected.custom?.notify ? "auto" : "off",
         providerId,
         model,
+        ...(reasoningLevel ? { reasoningLevel } : {}),
         permissionMode: "accept-edits",
         title: "Review · " + model,
         prompt,
