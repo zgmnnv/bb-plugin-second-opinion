@@ -1,0 +1,8 @@
+dist/
+node_modules/
+.DS_Store
+.env
+.env.*
+*.log
+.ui-*.mjs
+preview.png

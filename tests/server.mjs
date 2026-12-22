@@ -1,0 +1,472 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import plugin, { decide, reviewPrompt, rpcContract } from "../server.ts";
+import { smart } from "../criteria.ts";
+const review = { providerId: "acp-claude-acp", model: "cc/claude-opus-5-5" };
+function setup() {
+  const saved = new Map(),
+    handlers = {},
+    calls = [];
+  const thread = {
+    id: "t",
+    status: "idle",
+    projectId: "p",
+    environmentId: "e",
+    providerId: "codex",
+  };
+  const message = {
+    kind: "conversation",
+    role: "user",
+    initiator: "user",
+    text: "+ревью request",
+    messageSeq: 21,
+  };
+  const provider = {
+    id: review.providerId,
+    available: true,
+    capabilities: { permissionModes: ["accept-edits"] },
+  };
+  const on = (name, fn) => {
+    handlers[name] = fn;
+  };
+  plugin({
+    pluginId: "second-opinion",
+    storage: { kv: saved },
+    realtime: { publish() {} },
+    rpc: {
+      register(_, methods) {
+        Object.assign(handlers, methods);
+      },
+    },
+    experimental_hooks: { on },
+    events: { on },
+    sdk: {
+      providers: {
+        list: async () => [provider],
+        models: async () => ({ models: [{ id: review.model }] }),
+      },
+      threads: {
+        get: async () => thread,
+        events: { list: async () => saved.get("events") ?? [] },
+        timeline: async ({ threadId }) =>
+          threadId === "child"
+            ? {
+                rows: saved.get("results") ?? [
+                  {
+                    kind: "turn",
+                    status: "completed",
+                    children: [
+                      {
+                        kind: "conversation",
+                        role: "assistant",
+                        text: "Review complete",
+                      },
+                    ],
+                  },
+                ],
+              }
+            : {
+                rows: [
+                  message,
+                  { kind: "turn", status: "completed", children: [] },
+                ],
+              },
+        spawn: async (opts) => {
+          calls.push(opts);
+          return { id: "child" };
+        },
+      },
+    },
+  });
+  return {
+    thread,
+    saved,
+    calls,
+    provider,
+    message,
+    handlers,
+    read: () => handlers.read({ threadId: "t" }),
+    set: (value) => handlers.set({ threadId: "t", review: value }),
+    dispatch: (opts) =>
+      handlers["message.dispatch"]({
+        thread,
+        initiator: "user",
+        requestedExecution: { providerId: "codex" },
+        ...opts,
+      }),
+    idle: (answer = "result") =>
+      handlers["thread.idle"]({ thread, lastAssistantText: answer }),
+  };
+}
+test("disabled by default, thread scoped and disable cancels pending", async () => {
+  const x = setup();
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+  await x.set(review);
+  assert.equal((await x.handlers.read({ threadId: "other" })).review, null);
+  await x.dispatch();
+  await x.set(null);
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+});
+test("one visible review for one reply, no recursion", async () => {
+  const x = setup();
+  await x.set(review);
+  await x.dispatch();
+  await Promise.all([x.idle(), x.idle()]);
+  await x.dispatch();
+  await x.idle();
+  x.message.messageSeq++;
+  await x.dispatch({ initiator: "system" });
+  await x.idle();
+  assert.equal(x.calls.length, 1);
+  const [c] = x.calls;
+  assert.equal(c.model, review.model);
+  assert.equal(c.providerId, review.providerId);
+  assert.equal(c.permissionMode, "accept-edits");
+  assert.equal(c.parentThreadId, "t");
+  assert.deepEqual(c.environment, { type: "reuse", environmentId: "e" });
+  assert.match(c.prompt, /request/);
+  assert.match(c.prompt, /result/);
+});
+test("new composer sends explicit selection, next user task reuses it", async () => {
+  const x = setup();
+  await x.dispatch({
+    experimental_submission: { pluginId: "second-opinion", data: review },
+  });
+  await x.idle();
+  assert.deepEqual((await x.read()).review, review);
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 2);
+});
+test("no full access fallback, no substitution", async () => {
+  const x = setup();
+  await x.set(review);
+  x.provider.capabilities.permissionModes = ["full"];
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+  assert.match((await x.read()).status, /недоступна/);
+});
+test("children, same provider, and system notifications excluded", async () => {
+  const x = setup();
+  await assert.rejects(x.set({ ...review, providerId: "codex" }));
+  await x.set(review);
+  x.message.initiator = "system";
+  await x.dispatch();
+  await x.idle();
+  x.thread.parentThreadId = "parent";
+  await assert.rejects(x.set(review));
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+});
+test("Smart distinguishes the scope of work from mere keywords", () => {
+  for (const [q, a, expected] of [
+    ["Статус?", "Миграция ещё идёт", false],
+    ["Что такое миграция?", "Это изменение схемы базы данных.", false],
+    ["Переименуй иконку", "Обновил плагин и изменил иконку", false],
+    ["Реализуй обработчик", "Обновил обработчик запросов.", true],
+    [
+      "Составь план миграции",
+      "Перед запуском сделайте резервную копию. Затем выполните перенос.",
+      true,
+    ],
+    ["Сверь сборку", "Тесты не прошли.", true],
+    ["+ревью короткий вопрос", "Ок", true],
+    ["-ревью Исправь авторизацию", "Тесты не прошли.", false],
+    [
+      "Предложи архитектуру",
+      "Решение со сравнением вариантов. ".repeat(10),
+      true,
+    ],
+  ])
+    assert.equal(decide("smart", q, a).run, expected, q);
+  assert.equal(
+    decide("smart", "делай", "Выполнено.", {
+      previous: "Внедри миграцию базы данных",
+    }).run,
+    true,
+  );
+  assert.equal(
+    decide("smart", "делай", "Выполнено.", {
+      previous: "Измени только отступы",
+    }).run,
+    false,
+  );
+  assert.equal(
+    decide("smart", "Посмотри", "Готово.", { files: 2, lines: 7 }).run,
+    true,
+  );
+  assert.equal(decide("smart", "Спасибо", "Готово.").run, false);
+});
+test("Custom uses shared defaults, overrides criteria and rejects invalid bounds", () => {
+  const q = "Реализуй обработчик",
+    a = "Обновил код.";
+  assert.deepEqual(decide("smart", q, a), decide("custom", q, a, {}, smart));
+  for (const diff of [{ threshold: 4 }, { code: 0 }, { change: 0 }]) {
+    assert.equal(decide("custom", q, a, {}, { ...smart, ...diff }).run, false);
+  }
+  assert.equal(
+    decide(
+      "custom",
+      "делай",
+      "готово",
+      { previous: "Внедри миграцию базы данных" },
+      { ...smart, followUps: false },
+    ).run,
+    false,
+  );
+  for (const threshold of [0, 3.5, 36]) {
+    assert.equal(
+      rpcContract.set.input.safeParse({
+        threadId: "t",
+        review: { ...review, mode: "custom", custom: { ...smart, threshold } },
+      }).success,
+      false,
+    );
+  }
+  assert.ok(
+    rpcContract.set.input.safeParse({
+      threadId: "t",
+      review: { ...review, mode: "custom", custom: smart },
+    }).success,
+  );
+});
+test("no daily quota, identical repeat skipped, explicit request bypasses", async () => {
+  const x = setup();
+  await x.set(review);
+  x.message.text = "Исправь авторизацию";
+  for (let i = 0; i < 5; i++) {
+    x.message.messageSeq++;
+    await x.dispatch();
+    await x.idle("Результат " + i);
+  }
+  assert.equal(x.calls.length, 5);
+  assert.ok(x.calls.every((c) => c.parentNotifications === "off"));
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle("Результат 4");
+  assert.equal(x.calls.length, 5);
+  x.message.text = "+ревью Исправь авторизацию";
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle("Результат 4");
+  assert.equal(x.calls.length, 6);
+});
+test("reports only the provider cumulative value and never assumes zero", async () => {
+  const x = setup();
+  await x.set({
+    ...review,
+    mode: "custom",
+    custom: { ...smart, notify: true },
+  });
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls[0].parentNotifications, "auto");
+  assert.equal((await x.read()).last.usage, null);
+  const total = {
+    totalTokens: 620,
+    inputTokens: 550,
+    outputTokens: 70,
+    cachedInputTokens: 400,
+  };
+  x.saved.set("events", [
+    {
+      type: "thread/tokenUsage/updated",
+      data: { tokenUsage: { total, last: { totalTokens: 5 } } },
+    },
+  ]);
+  assert.deepEqual((await x.read()).last.usage, total);
+});
+test("clipping preserves tail, no external history", () => {
+  const prompt = reviewPrompt(
+    "x".repeat(5000) + "END",
+    "a".repeat(12000) + "DONE",
+  );
+  const { request, answer } = JSON.parse(prompt.split("\n").at(-1));
+  assert.ok(request.endsWith("END") && request.length <= 1400);
+  assert.ok(answer.endsWith("DONE") && answer.length <= 3400);
+});
+
+test("new signals are configurable, contextual and do not stack", async () => {
+  for (const q of [
+    "Объясни, что означает строка «выполните миграцию» в инструкции.",
+    "Explain the phrase “deploy to production”.",
+    "Проверь статус PR #04",
+    "Что такое PR?",
+    "Выбери цвет кнопки",
+    "Открой PR #15",
+    "Thanks!",
+  ])
+    assert.equal(decide("smart", q, "«Выполните миграцию»").run, false, q);
+  assert.equal(
+    decide("smart", "Что лучше для нагрузки 5000 RPS, A или B?", "A").run,
+    true,
+  );
+  assert.equal(
+    decide("custom", "Review PR #2", "OK", {}, { ...smart, pr: 0 }).run,
+    false,
+  );
+  assert.equal(
+    decide(
+      "custom",
+      "Проверь PR #15, сравни варианты с бюджетом 50",
+      "OK",
+      {},
+      { ...smart, threshold: 5 },
+    ).run,
+    false,
+  );
+  const x = setup();
+  const { pr, selection, research, ...old } = smart;
+  x.saved.set("review/t", {
+    ...review,
+    mode: "custom",
+    custom: { ...old, threshold: 5 },
+  });
+  assert.deepEqual((await x.read()).review.custom, { ...smart, threshold: 5 });
+});
+
+test("PR without diff and research without excerpts spend no automatic call", async () => {
+  for (const [q, note] of [
+    ["Проверь PR #148 на корректность", /Нужен diff/],
+    [
+      "Исследуй лицензии библиотек для коммерческого продукта https://example.org",
+      /Источники не проверены/,
+    ],
+  ]) {
+    const x = setup();
+    await x.set(review);
+    x.message.text = q;
+    await x.dispatch();
+    await x.idle("Можно");
+    assert.equal(x.calls.length, 0);
+    assert.match((await x.read()).status, note);
+    x.message.messageSeq++;
+    await x.dispatch({
+      experimental_submission: {
+        pluginId: "second-opinion",
+        data: { once: "force" },
+      },
+    });
+    await x.idle("Можно");
+    assert.match(x.calls[0].prompt, /Только проверка логики/);
+    assert.match(x.calls[0].prompt, note);
+  }
+});
+
+test("blind briefs leave out the primary verdict and include the actual evidence", async () => {
+  for (const [q, marker] of [
+    ["Проверь PR #5\n" + "```diff\n@@ -1 +1 @@\n-false\n+true\n```", "+true"],
+    [
+      "Исследуй совместимость для выбора библиотеки\nhttps://example.org «Поддерживается начиная с версии 16»",
+      "версии 16",
+    ],
+    ["Сравни A и B при нагрузке 1000 RPS", "1000 RPS"],
+  ]) {
+    const x = setup();
+    x.message.text = q;
+    await x.set(review);
+    await x.dispatch();
+    await x.idle("MAIN_VERDICT");
+    assert.equal(x.calls.length, 1, q);
+    assert.ok(!x.calls[0].prompt.includes("MAIN_VERDICT"));
+    assert.ok(x.calls[0].prompt.includes(marker));
+    const last = (await x.read()).last;
+    assert.equal(last.text, "Review complete");
+    assert.equal(last.seq, x.message.messageSeq);
+    x.message.messageSeq++;
+    x.message.text = q.replace(marker, marker + "2");
+    await x.dispatch();
+    await x.idle("MAIN_VERDICT");
+    assert.equal(x.calls.length, 2);
+  }
+});
+
+test("one-shot overrides expire, do not enable a thread, and never override explicit refusal", async () => {
+  const x = setup();
+  const once = (once) =>
+    x.dispatch({
+      experimental_submission: { pluginId: "second-opinion", data: { once } },
+    });
+  await once("force");
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+  await x.set(review);
+  x.message.text = "Исправь авторизацию";
+  await once("skip");
+  await x.idle();
+  assert.equal(x.calls.length, 0);
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 1);
+  x.message.messageSeq++;
+  x.message.text = "Выбери цвет";
+  await once("force");
+  await x.idle();
+  assert.equal(x.calls.length, 2);
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle();
+  x.message.text = "Без ревью исправь авторизацию";
+  await once("force");
+  await x.idle();
+  assert.equal(x.calls.length, 2);
+});
+
+test("a missing response is not a successful review and can be retried", async () => {
+  const x = setup();
+  await x.set(review);
+  x.message.text = "Исправь авторизацию";
+  await x.dispatch();
+  await x.idle();
+  x.saved.set("results", []);
+  assert.equal((await x.read()).last.phase, "нет результата");
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle();
+  assert.equal(x.calls.length, 2);
+});
+test("clipping prioritizes constraints in the middle and flags incomplete evidence", () => {
+  const marker = "Исключение: возврат допускается только один раз.";
+  const prompt = reviewPrompt(
+    "Проверь",
+    "Контекст. ".repeat(260) + marker + "Приложение. ".repeat(180),
+  );
+  const data = JSON.parse(prompt.split("\n").at(-1));
+  assert.equal(data.partial, true);
+  assert.ok(data.answer.includes(marker));
+  assert.ok(data.answer.length <= 3400);
+});
+
+test("a generated comparison draft does not create a review loop", async () => {
+  const x = setup();
+  await x.set(review);
+  x.message.text = "Сопоставь выводы по предыдущей задаче. Реализуй миграцию";
+  await x.dispatch();
+  await x.idle("Тесты не прошли");
+  assert.equal(x.calls.length, 0);
+});
+test("source excerpts can come from the answer without revealing the conclusion", async () => {
+  const x = setup();
+  x.message.text = "Исследуй совместимость для выбора библиотеки";
+  await x.set(review);
+  await x.dispatch();
+  await x.idle(
+    "MAIN_VERDICT. https://example.org «Минимальная версия системы 14»",
+  );
+  assert.match(x.calls[0].prompt, /версия системы 14/);
+  assert.doesNotMatch(x.calls[0].prompt, /MAIN_VERDICT/);
+});
+test("a likely credential stops even a forced review", async () => {
+  const x = setup();
+  await x.set(review);
+  await x.dispatch();
+  await x.idle("Authorization: Bearer " + "X".repeat(24));
+  assert.match((await x.read()).status, /секрет/);
+  assert.equal(x.calls.length, 0);
+});
