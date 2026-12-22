@@ -19,6 +19,22 @@ import {
   clip,
   instructions,
 } from "./brief.ts";
+import {
+  journal,
+  actions,
+  type HistoryView,
+  type RecordInput,
+} from "./journal.ts";
+import { reasons, tokenSchema } from "./metrics.ts";
+import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
+export function estimateText(text: string) {
+  if (!text || text.length > 100_000) return null;
+  try {
+    return countTokens(text, { disallowedSpecial: new Set<string>() });
+  } catch {
+    return null;
+  }
+}
 const policy = z.enum(["smart", "custom"]);
 const criteria = z
   .object({
@@ -45,18 +61,14 @@ const target = z.object({ threadId: z.string().min(1) });
 
 type Mode = z.infer<typeof policy>;
 type Run = {
+  input?: number | null;
   seq?: number;
   id: string;
   digest: string;
   model: string;
   reason: string;
 };
-const usage = z.object({
-  totalTokens: z.number(),
-  inputTokens: z.number(),
-  cachedInputTokens: z.number(),
-  outputTokens: z.number(),
-});
+const usage = tokenSchema.strip();
 const report = z.object({
   id: z.string(),
   model: z.string(),
@@ -65,6 +77,9 @@ const report = z.object({
   seq: z.number().optional(),
   text: z.string().optional(),
   usage: usage.nullable(),
+  estimate: z
+    .object({ input: z.number().nullable(), output: z.number().nullable() })
+    .nullable(),
 });
 export function reviewPrompt(request: string, answer: string) {
   return brief(request, answer, "result", false).prompt;
@@ -218,6 +233,12 @@ export function decide(
       .map(([n, label]) => label + " +" + n)
       .join(", ") || (cosmetic ? "оформление" : "нет существенных признаков");
   return {
+    score,
+    category: design
+      ? ("design" as const)
+      : code
+        ? ("code" as const)
+        : ("other" as const),
     run: score >= rules.threshold,
     smart: true,
     context: previous,
@@ -291,6 +312,10 @@ const state = z.object({
   last: report.nullable(),
 });
 export const rpcContract = defineRpcContract({
+  history: {
+    input: target.extend({ action: actions }),
+    output: z.custom<HistoryView>(),
+  },
   read: { input: target, output: state },
   set: { input: target.extend({ review: choice.nullable() }), output: state },
 });
@@ -338,7 +363,11 @@ function userMessage(rows: Rows): { text: string; seq: number } | null {
 
 export default function plugin(bb: BbPluginApi) {
   const store = bb.storage.kv;
-  const armed = new Map<string, "force" | "skip" | "auto">();
+  const history = journal(bb);
+  const armed = new Map<
+    string,
+    { once: "force" | "skip" | "auto"; main: string }
+  >();
 
   const running = new Set<string>();
   const get = async (id: string) => {
@@ -355,7 +384,28 @@ export default function plugin(bb: BbPluginApi) {
   }
   async function set(id: string, value: Choice | null) {
     armed.delete(id);
+    const previous = await get(id);
     await store.set("review/" + id, value);
+    const choice = value ?? previous;
+    const reason = value ? (previous ? "configured" : "enabled") : "disabled";
+    if (choice)
+      await history.add(id, {
+        task: "other",
+        outcome: "settings",
+        reason,
+        mode: choice.mode ?? "smart",
+        threshold:
+          choice.mode === "custom"
+            ? (choice.custom?.threshold ?? smart.threshold)
+            : smart.threshold,
+        main: "",
+        review: choice.model,
+        score: null,
+        seq: null,
+        child: null,
+        detail: reasons[reason],
+        trace: null,
+      });
     await update(id, "");
   }
   const lastReview = async (id: string) => await store.get<Run>("last/" + id);
@@ -363,6 +413,7 @@ export default function plugin(bb: BbPluginApi) {
     let phase = "нет данных";
     let tokens = null;
     let text: string | undefined;
+    let output: number | null = null;
     try {
       const child = await bb.sdk.threads.get({ threadId: run.id });
       phase =
@@ -386,6 +437,7 @@ export default function plugin(bb: BbPluginApi) {
           phase = "результат скрыт · возможен секрет";
         else if (response) {
           phase = "завершено";
+          output = estimateText(response);
           text = clip(response, 1400);
         }
       }
@@ -410,29 +462,113 @@ export default function plugin(bb: BbPluginApi) {
       reason: run.reason,
       phase,
       usage: tokens,
+      estimate:
+        run.input == null && output === null
+          ? null
+          : { input: run.input ?? null, output },
     };
   }
-  function refreshChild(thread: {
-    parentThreadId: string | null;
-    originPluginId: string | null;
-  }) {
-    if (thread.parentThreadId && thread.originPluginId === bb.pluginId)
-      bb.realtime.publish("changed", { threadId: thread.parentThreadId });
+  async function refreshChild(
+    thread: {
+      id: string;
+      parentThreadId: string | null;
+      originPluginId: string | null;
+    },
+    failure?: "reviewError" | "interrupted",
+  ) {
+    const parent = thread.parentThreadId;
+    if (!parent || thread.originPluginId !== bb.pluginId) return;
+    const result = await inspect({
+      id: thread.id,
+      digest: "",
+      model: "",
+      reason: "",
+    });
+    if (!failure && result.phase === "в работе") return;
+    const error =
+      failure ??
+      (result.phase === "завершено"
+        ? undefined
+        : result.phase === "нет результата"
+          ? "noResult"
+          : result.phase.includes("секрет")
+            ? "secret"
+            : "reviewError");
+    await history.finish(
+      parent,
+      thread.id,
+      error ? "failed" : "done",
+      result.usage,
+      error,
+      result.estimate?.output ?? null,
+    );
+    bb.realtime.publish("changed", { threadId: parent });
   }
 
   async function read(threadId: string) {
     const lastRun = await lastReview(threadId);
     const seq = await store.get<number>("decision/" + threadId);
     const thread = await bb.sdk.threads.get({ threadId });
+    const last = lastRun ? await inspect(lastRun) : null;
+    if (last?.phase === "завершено" && last.usage)
+      await history.finish(
+        threadId,
+        last.id,
+        "done",
+        last.usage,
+        undefined,
+        last.estimate?.output,
+      );
     return {
       review: await get(threadId),
       ...(seq != null ? { seq } : {}),
       status: (await store.get<string>("status/" + threadId)) ?? "",
       child: !!thread.parentThreadId,
-      last: lastRun ? await inspect(lastRun) : null,
+      last,
     };
   }
   bb.rpc.register(rpcContract, {
+    history: async ({ threadId, action }) => {
+      const t = await bb.sdk.threads.get({ threadId });
+      if (t.parentThreadId) throw new Error("Откройте основной диалог");
+      // Reconcile reviews that completed while bb was restarting.
+      if (action.op === "read") {
+        for (const row of await history.pending(threadId)) {
+          if (!row.child) continue;
+          const peek = await inspect({
+            id: row.child,
+            digest: "",
+            model: row.review,
+            reason: "",
+          });
+          if (peek.phase === "в работе" || peek.phase === "нет данных")
+            continue;
+          const ok = peek.phase === "завершено";
+          await history.finish(
+            threadId,
+            row.child,
+            ok ? "done" : "failed",
+            peek.usage,
+            ok
+              ? undefined
+              : peek.phase === "нет результата"
+                ? "noResult"
+                : "reviewError",
+            peek.estimate?.output,
+          );
+        }
+      }
+      const result = await history.control(threadId, action);
+      if (
+        action.op === "clear" ||
+        (action.op === "history" && !action.enabled)
+      ) {
+        for (const prefix of ["last/", "status/", "decision/"])
+          await store.delete(prefix + threadId);
+        bb.realtime.publish("changed", { threadId });
+      }
+      return result;
+    },
     read: ({ threadId }) => read(threadId),
     set: async ({ threadId, review }) => {
       const t = await bb.sdk.threads.get({ threadId });
@@ -472,7 +608,7 @@ export default function plugin(bb: BbPluginApi) {
       }
       if (await get(id)) {
         if (ctx.attempt === "start-turn" || !armed.has(id) || once === "skip")
-          armed.set(id, once);
+          armed.set(id, { once, main: ctx.requestedExecution.model ?? "" });
       }
     } catch {
       bb.log.warn("Could not arm review");
@@ -480,24 +616,25 @@ export default function plugin(bb: BbPluginApi) {
     return { action: "proceed" };
   });
 
-  bb.events.on("thread.failed", ({ thread }) => {
+  bb.events.on("thread.failed", async ({ thread }) => {
     armed.delete(thread.id);
-    refreshChild(thread);
+    await refreshChild(thread, "reviewError");
   });
-  bb.events.on("thread.archived", ({ thread }) => {
+  bb.events.on("thread.archived", async ({ thread }) => {
     armed.delete(thread.id);
-    refreshChild(thread);
+    await refreshChild(thread, "interrupted");
   });
   bb.events.on("thread.deleted", async ({ thread }) => {
     armed.delete(thread.id);
-    refreshChild(thread);
+    await refreshChild(thread, "interrupted");
+    await history.remove(thread.id);
     for (const prefix of ["review/", "status/", "seq/", "last/", "decision/"])
       await store.delete(prefix + thread.id);
   });
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = thread.id;
-    refreshChild(thread);
-    const once = armed.get(id);
+    await refreshChild(thread);
+    const { once, main } = armed.get(id) ?? { once: "auto", main: "" };
     if (
       !armed.delete(id) ||
       running.has(id) ||
@@ -508,14 +645,40 @@ export default function plugin(bb: BbPluginApi) {
     )
       return;
     running.add(id);
+    const meta: RecordInput = {
+      main,
+      review: "",
+      task: "other",
+      mode: "smart",
+      score: null,
+      threshold: smart.threshold,
+      trace: null,
+      child: null,
+      seq: null,
+      outcome: "failed",
+      reason: "context",
+      detail: "",
+    };
+    async function stop(
+      reason: RecordInput["reason"],
+      detail: string,
+      outcome: "failed" | "skipped" = "failed",
+    ) {
+      await history.add(id, { ...meta, outcome, reason, detail });
+      await update(id, detail);
+    }
     try {
       const selected = await get(id);
       if (!selected) return;
       const { providerId, model } = selected;
+      const mode = selected.mode ?? "smart";
+      const rules =
+        mode === "custom" && selected.custom ? selected.custom : smart;
+      Object.assign(meta, { review: model, mode, threshold: rules.threshold });
       const environmentId = thread.environmentId;
       if (!environmentId || thread.providerId === providerId)
-        return await update(
-          id,
+        return await stop(
+          "provider",
           "Ревью пропущено. Проверьте окружение и выбор провайдера.",
         );
       const { rows } = await bb.sdk.threads.timeline({
@@ -531,7 +694,7 @@ export default function plugin(bb: BbPluginApi) {
       )
         return;
       await store.set("decision/" + id, message.seq);
-      const mode = selected.mode ?? "smart";
+      meta.seq = message.seq;
       const facts = evidenceFor(rows, message.seq);
       const decision = decide(
         mode,
@@ -540,25 +703,58 @@ export default function plugin(bb: BbPluginApi) {
         { ...facts, once: once === "auto" ? undefined : once },
         selected.custom,
       );
-      if (!decision.run)
-        return await update(id, "Пропуск · " + decision.reason);
+
       const previous = await lastReview(id);
       const request = decision.context
         ? decision.context + "\nПродолжение: " + message.text
         : message.text;
-      const rules =
-        mode === "custom" && selected.custom ? selected.custom : smart;
+
       const intent =
         classify(decision.context || message.text).find(
           (key) => !decision.smart || rules[key] > 0,
         ) ?? "result";
+      meta.task =
+        intent === "result"
+          ? "category" in decision
+            ? decision.category
+            : "other"
+          : intent;
+      meta.score = "score" in decision ? decision.score : null;
+      meta.trace = JSON.stringify({
+        files: facts.files,
+        lines: facts.lines,
+        testFailed: facts.failed,
+        continuation: !!decision.context,
+        once,
+        requestChars: request.length,
+        answerChars: lastAssistantText.length,
+      });
+      if (!decision.run)
+        return await stop(
+          decision.smart
+            ? "score"
+            : /отменено|Без ревью/.test(decision.reason)
+              ? "refused"
+              : "routine",
+          "Пропуск · " + decision.reason,
+          "skipped",
+        );
       const { prompt, missing } = brief(
         request,
         lastAssistantText,
         intent,
         !decision.smart,
       );
-      if (!prompt) return await update(id, "Пропуск · " + missing);
+      if (!prompt)
+        return await stop(
+          missing.includes("секрет")
+            ? "secret"
+            : intent === "pr"
+              ? "diff"
+              : "sources",
+          "Пропуск · " + missing,
+          "skipped",
+        );
       const reason = [
         decision.reason,
         missing,
@@ -583,8 +779,13 @@ export default function plugin(bb: BbPluginApi) {
       if (decision.smart && previous?.digest === digest) {
         const prior = await inspect(previous);
         if (prior.phase === "завершено" || prior.phase === "в работе")
-          return await update(id, "Пропуск · повтор предыдущего ревью");
+          return await stop(
+            "repeat",
+            "Пропуск · повтор предыдущего ревью",
+            "skipped",
+          );
       }
+      meta.reason = "unavailable";
       const providers = await bb.sdk.providers.list({ environmentId });
       const available = providers.some(
         (p) =>
@@ -598,8 +799,8 @@ export default function plugin(bb: BbPluginApi) {
           await bb.sdk.providers.models({ providerId, environmentId })
         ).models.some((m) => m.id === model)
       )
-        return await update(
-          id,
+        return await stop(
+          "unavailable",
           "Модель недоступна. Ревью пропущено без замены.",
         );
       const current = await bb.sdk.threads.get({ threadId: id });
@@ -618,6 +819,7 @@ export default function plugin(bb: BbPluginApi) {
       )
         return;
       await store.set("seq/" + id, message.seq);
+      meta.reason = "launch";
       const child = await bb.sdk.threads.spawn({
         projectId: thread.projectId,
         environment: { type: "reuse", environmentId },
@@ -630,13 +832,34 @@ export default function plugin(bb: BbPluginApi) {
         title: "Review · " + model,
         prompt,
       });
-      const run = { id: child.id, digest, model, reason, seq: message.seq };
+      const input = estimateText(prompt);
+      meta.estimate = { input, output: null };
+      const run = {
+        input,
+        id: child.id,
+        digest,
+        model,
+        reason,
+        seq: message.seq,
+      };
+      await history.add(id, {
+        ...meta,
+        child: child.id,
+        outcome: "pending",
+        reason: decision.smart ? "score" : "forced",
+        detail: reason,
+      });
       await store.set("last/" + id, run);
       await update(id, "Запуск · " + reason);
-    } catch {
-      await update(
-        id,
-        "Не удалось подтвердить запуск. Проверьте дочерние диалоги.",
+    } catch (error) {
+      const timeout =
+        error instanceof Error &&
+        /timeout|timed out/i.test(error.name + " " + error.message);
+      await stop(
+        timeout ? "timeout" : meta.reason,
+        timeout
+          ? "Истекло время ожидания. Проверьте дочерние диалоги."
+          : "Не удалось подтвердить запуск. Проверьте дочерние диалоги.",
       );
     } finally {
       running.delete(id);

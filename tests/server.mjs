@@ -487,3 +487,108 @@ test("RPC responses survive the bb JSON boundary in a fresh chat and during revi
   delete old.seq;
   check(await x.read());
 });
+
+test("journal reports billed and estimated tokens separately and records one result", async () => {
+  const x = setup();
+  const act = (op, fields = {}) =>
+    x.handlers.history({ threadId: "t", action: { op, ...fields } });
+  await x.set(review);
+  await act("diagnostics", { enabled: true });
+  await x.dispatch({
+    requestedExecution: { providerId: "codex", model: "test-main" },
+  });
+  await x.idle("sensitive-answer");
+  const child = {
+    id: "child",
+    parentThreadId: "t",
+    originPluginId: "second-opinion",
+  };
+  const { estimateText } = await import("../server.ts");
+  await x.handlers["thread.idle"]({
+    thread: child,
+    lastAssistantText: "Review complete",
+  });
+  const data = await act("read");
+  assert.equal(data.sharing, false);
+  assert.equal(data.rows[0].main, "test-main");
+  assert.equal(data.rows[0].outcome, "done");
+  assert.equal(data.rows[0].usage, null);
+  assert.equal(data.rows[0].estimate.input, estimateText(x.calls[0].prompt));
+  assert.equal(data.rows[0].estimate.output, estimateText("Review complete"));
+  assert.ok(
+    data.rows[0].estimate.output > 0 && data.rows[0].estimate.input > 0,
+  );
+  assert.ok(data.rows[0].trace.includes("answerChars"));
+  assert.doesNotMatch(JSON.stringify(data), /sensitive-answer|Review complete/);
+  const rate = await act("rate", { id: data.rows[0].id, rating: "useful" });
+  assert.equal(rate.rows[0].rating, "useful");
+  await x.handlers["thread.failed"]({ thread: child });
+  assert.equal((await act("read")).rows[0].outcome, "done");
+  await act("clear");
+  assert.equal((await act("read")).rows.length, 0);
+  assert.equal((await x.read()).last, null);
+  assert.deepEqual((await x.read()).review, review);
+});
+test("journal separates skip and failure, rejects bad ratings and stays off when disabled", async () => {
+  const x = setup();
+  const act = (op, fields = {}) =>
+    x.handlers.history({ threadId: "t", action: { op, ...fields } });
+  await x.set(review);
+  x.message.text = "Проверь PR #19";
+  await x.dispatch();
+  await x.idle();
+  x.message.text = "Реализуй миграцию базы";
+  x.message.messageSeq++;
+  x.provider.available = false;
+  await x.dispatch();
+  await x.idle();
+  const data = await act("read");
+  assert.deepEqual(
+    data.rows.map((r) => r.reason),
+    ["unavailable", "diff", "enabled"],
+  );
+  assert.equal(data.rows[1].task, "pr");
+  assert.equal(data.rows[0].threshold, 3);
+  await assert.rejects(act("rate", { id: data.rows[1].id, rating: "useful" }));
+  await assert.rejects(act("consent", { origin: "http://127.0.0.1:47821" }));
+  await act("history", { enabled: false });
+  await x.dispatch();
+  await x.idle();
+  assert.deepEqual((await act("read")).rows, []);
+});
+test("token estimate uses complete visible response, no double counting when reported", async () => {
+  const { summarize } = await import("../metrics.ts");
+  const { estimateText } = await import("../server.ts");
+  const x = setup();
+  await x.set(review);
+  await x.dispatch();
+  await x.idle();
+  const text = "Проверка API. ".repeat(400);
+  x.saved.set("results", [{ kind: "conversation", role: "assistant", text }]);
+  const total = {
+    inputTokens: 4000,
+    cachedInputTokens: 2000,
+    outputTokens: 5000,
+    totalTokens: 9000,
+  };
+  x.saved.set("events", [
+    { type: "thread/tokenUsage/updated", data: { tokenUsage: { total } } },
+  ]);
+  await x.handlers["thread.idle"]({
+    thread: {
+      id: "child",
+      parentThreadId: "t",
+      originPluginId: "second-opinion",
+    },
+  });
+  const last = (await x.read()).last;
+  assert.ok(last.text.length < text.length);
+  assert.equal(last.estimate.output, estimateText(text.trim()));
+  const { rows } = await x.handlers.history({
+    threadId: "t",
+    action: { op: "read" },
+  });
+  const summary = summarize(rows);
+  assert.equal(summary.tokens, 9000);
+  assert.equal(summary.estimated, null);
+});

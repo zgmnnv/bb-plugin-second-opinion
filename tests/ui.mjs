@@ -475,3 +475,89 @@ test("latest decision is attached only to the reviewed user message", async () =
     slot.lifecycle.unmount();
   }
 });
+
+test("history panel rates a review, previews consent and confirms deletion", async () => {
+  const actions = [];
+  const rpcState = {
+    enabled: true,
+    origin: "http://127.0.0.1:47821",
+    connected: true,
+    sharing: false,
+    deleting: false,
+    error: false,
+    diagnostics: false,
+    preview: { version: "0.4.0", events: [] },
+    rows: [
+      {
+        id: "r1",
+        at: Date.now(),
+        task: "code",
+        outcome: "done",
+        detail: "OK",
+        reason: "score",
+        mode: "smart",
+        rating: null,
+        child: "child",
+        seq: 1,
+        main: "test",
+        review: "opus",
+        ms: 1000,
+        estimate: { input: 50, output: 10 },
+        usage: null,
+      },
+    ],
+  };
+  const slot = renderSlot(
+    ui.experimental_popups[0],
+    {},
+    {
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "t",
+          projectId: "p",
+          environmentId: "e",
+        },
+        selection,
+      },
+      sdk,
+      rpc: {
+        read: () => ({ review, status: "", child: false }),
+        history: ({ action }) => {
+          actions.push(action);
+          if (action.op === "clear") return { ...rpcState, rows: [] };
+          if (action.op === "rate")
+            return {
+              ...rpcState,
+              rows: [{ ...rpcState.rows[0], rating: action.rating }],
+            };
+          return rpcState;
+        },
+      },
+    },
+  );
+  try {
+    fireEvent.click(await slot.findByText("История и статистика"));
+    fireEvent.click(await slot.findByText("Полезно"));
+    await waitFor(() =>
+      assert.equal(
+        slot.getByText("Полезно").getAttribute("aria-pressed"),
+        "true",
+      ),
+    );
+    fireEvent.click(slot.getByText(/Данные и диагностика/));
+    fireEvent.click(slot.getByText("Очистить историю"));
+    assert.deepEqual(
+      actions.map((a) => a.op),
+      ["read", "rate"],
+    );
+    fireEvent.click(slot.getByText("Удалить записи"));
+    await slot.findByText("Событий пока нет");
+    assert.deepEqual(
+      actions.map((a) => a.op),
+      ["read", "rate", "clear"],
+    );
+  } finally {
+    slot.lifecycle.unmount();
+  }
+});

@@ -19,6 +19,15 @@ import {
   useSdk,
   useRealtime,
 } from "@get-bb/plugin-sdk/app";
+import type { HistoryView, Action } from "./journal.ts";
+import {
+  approximate,
+  summarize,
+  ratings,
+  reasons,
+  tasks,
+  outcomes,
+} from "./metrics.ts";
 import { compareRequest } from "./brief.ts";
 import type { rpcContract } from "./server";
 
@@ -50,6 +59,7 @@ type State = {
     text?: string;
     seq?: number;
     reason: string;
+    estimate?: { input: number | null; output: number | null } | null;
     usage: {
       totalTokens: number;
       inputTokens: number;
@@ -398,6 +408,7 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
     last.seq === state.seq &&
     status.startsWith("Запуск");
   const u = last?.usage;
+  const estimate = approximate(last?.estimate ?? null);
   if (!last && (!status || status === "Включено для следующих сообщений"))
     return null;
   const fmt = (value: number) => value.toLocaleString("ru-RU");
@@ -407,7 +418,12 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
         {status.startsWith("Пропуск")
           ? "Пропуск · причина"
           : last
-            ? "Ревью · " + (u ? fmt(u.totalTokens) + " ток." : last.phase)
+            ? "Ревью · " +
+              (u
+                ? fmt(u.totalTokens) + " ток."
+                : estimate !== null
+                  ? "≈ " + fmt(estimate) + " ток."
+                  : last.phase)
             : "Решение о ревью"}
       </summary>
       {status && <p className="mb-1">{status}</p>}
@@ -425,12 +441,22 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
           </button>
           <p>
             {last.phase} ·{" "}
-            {u ? fmt(u.totalTokens) + " токенов" : "нет данных о токенах"}
+            {u
+              ? fmt(u.totalTokens) + " токенов по данным провайдера"
+              : "провайдер не сообщил расход"}
           </p>
           {u && (
             <p>
               Вход {fmt(u.inputTokens)} · кэш {fmt(u.cachedInputTokens)} · выход{" "}
               {fmt(u.outputTokens)}
+            </p>
+          )}
+          {last.estimate && (
+            <p>
+              Видимый текст ·{" "}
+              {estimate === null ? "оценка" : "≈ " + fmt(estimate) + " ток."} ·
+              вход {last.estimate.input ?? "—"} · выход{" "}
+              {last.estimate.output ?? "—"}
             </p>
           )}
           {last.text && (
@@ -467,6 +493,417 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
   );
 }
 
+const smallButton =
+  "cursor-pointer rounded-sm px-1.5 py-1 font-medium hover:bg-state-hover aria-pressed:bg-state-active disabled:opacity-50";
+function HistoryPanel({
+  threadId,
+  back,
+  close,
+}: {
+  threadId: string;
+  back: () => void;
+  close: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const nav = useBbNavigate();
+  const [data, set] = useState<HistoryView>();
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState(false);
+  const [confirm, ask] = useState<"clear" | "history" | null>(null);
+  const [limit, more] = useState(10);
+  const latest = useRef(0);
+  const act = useCallback(
+    async (action: Action) => {
+      const n = ++latest.current;
+      wait(true);
+      fail(false);
+      try {
+        const result = await rpc.call("history", { threadId, action });
+        if (n === latest.current) set(result);
+      } catch {
+        if (n === latest.current) fail(true);
+      } finally {
+        if (n === latest.current) wait(false);
+      }
+    },
+    [threadId, rpc],
+  );
+  useEffect(() => {
+    void act({ op: "read" });
+  }, [act]);
+  useRealtime(
+    "changed",
+    useCallback(
+      (event: unknown) => {
+        if (!busy && (event as { threadId?: string })?.threadId === threadId)
+          void act({ op: "read" });
+      },
+      [threadId, busy, act],
+    ),
+  );
+  const stats = summarize(data?.rows ?? []);
+  const fmt = (v: number) => v.toLocaleString("ru-RU");
+  function download() {
+    if (!data) return;
+    const body = {
+      version: "0.4.0",
+      events: data.rows.map(
+        ({
+          at,
+          task,
+          outcome,
+          reason,
+          mode,
+          score,
+          threshold,
+          usage,
+          estimate,
+          rating,
+          ms,
+          trace,
+        }) => ({
+          at,
+          task,
+          outcome,
+          reason,
+          mode,
+          score,
+          threshold,
+          usage,
+          estimate,
+          rating,
+          ms,
+          trace,
+        }),
+      ),
+    };
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(body, null, 2)], { type: "application/json" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "second-opinion.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  return (
+    <div
+      style={{ width: "min(335px, calc(100vw - 24px))" }}
+      className="text-xs"
+    >
+      <div className="flex items-center justify-between border-b border-border p-1">
+        <button type="button" className={smallButton} onClick={back}>
+          ‹ review model
+        </button>
+        <strong>История чата</strong>
+        <button
+          type="button"
+          className={smallButton}
+          disabled={busy}
+          onClick={() => act({ op: "read" })}
+        >
+          Обновить
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="p-2 text-destructive">
+          Не удалось обновить историю.
+        </p>
+      )}
+      {!data && busy && <p className="p-2">Загрузка…</p>}
+      {data && (
+        <fieldset disabled={busy} className="min-w-0">
+          <div className="space-y-1 px-3 py-2 tabular-nums">
+            <p>
+              Готово {stats.done} · Пропуски {stats.skipped} · Ошибки{" "}
+              {stats.failed}
+            </p>
+            <p className="text-muted-foreground">
+              {stats.tokens === null
+                ? "Нет данных о токенах"
+                : fmt(stats.tokens) +
+                  " ток. по " +
+                  stats.measured +
+                  " проверкам"}{" "}
+              ·{" "}
+              {stats.rated
+                ? "Полезно " + stats.useful + " из " + stats.rated
+                : "Нет оценок"}
+            </p>
+            {stats.estimated !== null && (
+              <p title="Локальная оценка видимого текста, o200k_base">
+                Без данных провайдера · ≈ {fmt(stats.estimated)} ток.
+              </p>
+            )}
+          </div>
+          <details className="border-t border-border px-3 py-2">
+            <summary className="cursor-pointer font-medium">
+              Данные и диагностика ·{" "}
+              {data.sharing ? "отправка вкл." : "отправка выкл."}
+            </summary>
+            <div className="mt-2 space-y-2">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={data.enabled}
+                  onChange={(e) =>
+                    e.target.checked
+                      ? act({ op: "history", enabled: true })
+                      : ask("history")
+                  }
+                />
+                Локальная история · 100 событий
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  disabled={!data.enabled}
+                  checked={data.diagnostics}
+                  onChange={(e) =>
+                    act({ op: "diagnostics", enabled: e.target.checked })
+                  }
+                />
+                Расширенная диагностика
+              </label>
+              <p className="text-muted-foreground">
+                Число правок, длина сообщений и сигналы проверки остаются в bb.
+                Выключение диагностики стирает эти детали.
+              </p>
+              <div className="border-t border-border pt-2">
+                <p className="break-all font-medium">
+                  Сервер · {data.origin || "не настроен"}
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  Только новые события чата. Категории задач, семейства моделей,
+                  баллы, время, токены и оценки. Без текстов. Случайный ключ
+                  связывает события чата. Срок хранения до 30 дней.
+                </p>
+                <details className="py-1">
+                  <summary className="cursor-pointer">
+                    {data.sharing ? "Состав отправки" : "Пример на данных чата"}
+                  </summary>
+                  <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">
+                    {JSON.stringify(data.preview, null, 2)}
+                  </pre>
+                </details>
+                {data.error && (
+                  <p role="alert" className="text-destructive">
+                    {data.deleting
+                      ? "Удаление не подтверждено"
+                      : "Нет связи с сервером"}
+                  </p>
+                )}
+                {data.error && (
+                  <button
+                    type="button"
+                    className={smallButton}
+                    onClick={() => act({ op: "retry" })}
+                  >
+                    Повторить
+                  </button>
+                )}
+                {data.sharing ? (
+                  <button
+                    className={smallButton}
+                    type="button"
+                    onClick={() => act({ op: "revoke" })}
+                  >
+                    Отключить и удалить на сервере
+                  </button>
+                ) : data.deleting ? (
+                  <span>Удаление ожидает подтверждения</span>
+                ) : data.connected ? (
+                  <button
+                    type="button"
+                    className={smallButton}
+                    disabled={!data.enabled}
+                    onClick={() => act({ op: "consent", origin: data.origin })}
+                  >
+                    Разрешить отправку для этого чата
+                  </button>
+                ) : (
+                  <span className="text-muted-foreground">
+                    Укажите адрес и ключ в настройках плагина.
+                  </span>
+                )}
+              </div>
+              {confirm ? (
+                <div>
+                  <p>
+                    {confirm === "history"
+                      ? "Отключить историю и удалить записи?"
+                      : "Очистить журнал и отключить отправку?"}{" "}
+                    События на сервере тоже удалятся. Чаты сохранятся.
+                  </p>
+                  <button
+                    type="button"
+                    className={smallButton}
+                    onClick={() => ask(null)}
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    className={smallButton + " text-destructive"}
+                    onClick={() => {
+                      void act(
+                        confirm === "history"
+                          ? { op: "history", enabled: false }
+                          : { op: "clear" },
+                      );
+                      ask(null);
+                    }}
+                  >
+                    Удалить записи
+                  </button>
+                </div>
+              ) : (
+                <div className="flex justify-between">
+                  <button
+                    type="button"
+                    className={smallButton}
+                    onClick={download}
+                  >
+                    Экспорт JSON
+                  </button>
+                  <button
+                    type="button"
+                    className={smallButton}
+                    onClick={() => ask("clear")}
+                  >
+                    Очистить историю
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
+          {!data.rows.length && (
+            <p className="border-t border-border p-3 text-muted-foreground">
+              {data.enabled ? "Событий пока нет" : "История отключена"}
+            </p>
+          )}
+          <div className="max-h-72 overflow-y-auto overscroll-contain">
+            {data.rows.slice(0, limit).map((row) => (
+              <div
+                key={row.id}
+                className="space-y-1 border-t border-border px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <strong>
+                    {row.outcome === "settings"
+                      ? reasons[row.reason]
+                      : tasks[row.task] + " · " + outcomes[row.outcome]}
+                  </strong>
+                  <span className="text-muted-foreground">
+                    {new Date(row.at).toLocaleString("ru-RU", {
+                      day: "numeric",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </div>
+                <p className="break-all text-muted-foreground">
+                  {row.mode === "custom" ? "Custom" : "Smart"} ·{" "}
+                  {row.main && row.main + " → "}
+                  {row.review}
+                </p>
+                {row.outcome !== "settings" && (
+                  <p>
+                    {row.outcome === "failed"
+                      ? reasons[row.reason]
+                      : row.detail}
+                  </p>
+                )}
+                {row.child && (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => {
+                      close();
+                      nav.toThread(row.child!);
+                    }}
+                  >
+                    Открыть ревью
+                  </button>
+                )}
+                {row.seq !== null && (
+                  <button
+                    className={smallButton}
+                    type="button"
+                    onClick={() => {
+                      close();
+                      nav.toThread(threadId, { messageSeq: row.seq! });
+                    }}
+                  >
+                    К задаче
+                  </button>
+                )}
+                {row.ms !== null && (
+                  <p className="text-muted-foreground">
+                    {(row.ms / 1000).toFixed(1)} с ·{" "}
+                    {row.usage
+                      ? fmt(row.usage.totalTokens) +
+                        " ток. · кэш " +
+                        fmt(row.usage.cachedInputTokens)
+                      : approximate(row.estimate) !== null
+                        ? "≈ " +
+                          fmt(approximate(row.estimate)!) +
+                          " ток. видимого текста"
+                        : "Нет данных о токенах"}
+                  </p>
+                )}
+                {row.trace && (
+                  <details>
+                    <summary className="cursor-pointer">Диагностика</summary>
+                    <code className="break-all">{row.trace}</code>
+                  </details>
+                )}
+                {row.outcome === "done" && (
+                  <div
+                    role="group"
+                    aria-label="Оценить ревью"
+                    className="flex flex-wrap gap-1"
+                  >
+                    {(Object.keys(ratings) as (keyof typeof ratings)[]).map(
+                      (key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={smallButton}
+                          aria-pressed={row.rating === key}
+                          onClick={() =>
+                            act({
+                              op: "rate",
+                              id: row.id,
+                              rating: row.rating === key ? null : key,
+                            })
+                          }
+                        >
+                          {ratings[key]}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            {data.rows.length > limit && (
+              <button
+                type="button"
+                className={smallButton}
+                onClick={() => more(limit + 10)}
+              >
+                Показать ещё
+              </button>
+            )}
+          </div>
+        </fieldset>
+      )}
+    </div>
+  );
+}
+
 function Picker({ dismiss }: { dismiss?: () => void }) {
   const c = useComposer();
   const list = useRef<HTMLDivElement>(null);
@@ -475,6 +912,7 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
   const { threadId, rpc, state } = useReview();
   const [modeOverride, setMode] = useState<Mode>();
   const [draft, setConfig] = useState<Criteria>();
+  const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(false);
   const mode = modeOverride ?? state?.review?.mode ?? "smart";
   const config = draft ?? state?.review?.custom ?? smart;
@@ -598,6 +1036,15 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
   }
   if (state?.child)
     return <p className="p-3 text-sm">Ревью доступно в основном диалоге.</p>;
+  if (history && threadId)
+    return (
+      <HistoryPanel
+        key={threadId}
+        threadId={threadId}
+        close={close}
+        back={() => setHistory(false)}
+      />
+    );
   const blocked =
     saving ||
     (!!threadId && !state) ||
@@ -830,6 +1277,18 @@ function Picker({ dismiss }: { dismiss?: () => void }) {
         </div>
       )}
       {state && !editing && <LastRun state={state} close={close} />}
+      {threadId && !editing && !changed && (
+        <button
+          type="button"
+          className="flex w-full items-center justify-between border-t border-border px-2.5 py-2 text-left hover:bg-state-hover"
+          onClick={() => setHistory(true)}
+        >
+          {state?.last?.phase === "завершено"
+            ? "История и оценка ревью"
+            : "История и статистика"}
+          <Icon name="ChevronRight" className="size-3.5" aria-hidden />
+        </button>
+      )}
       {showFooter && (
         <div className="flex flex-col gap-1.5 border-t border-border px-2.5 py-2">
           {(error || warning) && (

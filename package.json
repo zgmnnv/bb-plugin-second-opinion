@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-second-opinion",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "keywords": [
     "bb-plugin"
@@ -22,7 +22,8 @@
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.4.2",
     "@radix-ui/react-slot": "^1.5.1",
-    "zod": "^4.6.5"
+    "zod": "^4.6.5",
+    "gpt-tokenizer": "4.1.2"
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
