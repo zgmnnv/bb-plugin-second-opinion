@@ -470,3 +470,20 @@ test("a likely credential stops even a forced review", async () => {
   assert.match((await x.read()).status, /секрет/);
   assert.equal(x.calls.length, 0);
 });
+
+test("RPC responses survive the bb JSON boundary in a fresh chat and during review", async () => {
+  const x = setup();
+  function check(value) {
+    assert.deepEqual(JSON.parse(JSON.stringify(value)), value);
+    assert.ok(rpcContract.read.output.safeParse(value).success);
+  }
+  check(await x.read());
+  check(await x.set(review));
+  await x.dispatch();
+  await x.idle();
+  x.saved.set("results", []);
+  check(await x.read());
+  const old = x.saved.get("last/t");
+  delete old.seq;
+  check(await x.read());
+});

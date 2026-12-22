@@ -404,8 +404,8 @@ export default function plugin(bb: BbPluginApi) {
     }
     return {
       id: run.id,
-      seq: run.seq,
-      text,
+      ...(run.seq != null ? { seq: run.seq } : {}),
+      ...(text ? { text } : {}),
       model: run.model,
       reason: run.reason,
       phase,
@@ -422,10 +422,11 @@ export default function plugin(bb: BbPluginApi) {
 
   async function read(threadId: string) {
     const lastRun = await lastReview(threadId);
+    const seq = await store.get<number>("decision/" + threadId);
     const thread = await bb.sdk.threads.get({ threadId });
     return {
       review: await get(threadId),
-      seq: (await store.get<number>("decision/" + threadId)) ?? undefined,
+      ...(seq != null ? { seq } : {}),
       status: (await store.get<string>("status/" + threadId)) ?? "",
       child: !!thread.parentThreadId,
       last: lastRun ? await inspect(lastRun) : null,
