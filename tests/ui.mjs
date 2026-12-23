@@ -172,8 +172,8 @@ test("saved review button uses the provider icon and catalog name, with effort i
     const consent = slot.getByRole("checkbox", {
       name: "Autoreview",
     });
-    assert.equal(button.nextElementSibling, consent.closest("label"));
-    assert.equal(consent.checked, true);
+    assert.equal(button.nextElementSibling, consent);
+    assert.equal(consent.getAttribute("aria-checked"), "true");
     assert.deepEqual(slot.inspection.composer.submits, []);
   } finally {
     slot.lifecycle.unmount();
@@ -207,6 +207,7 @@ test("the consent checkbox turns automatic review off without changing the model
     });
     fireEvent.click(box);
     await waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(box.getAttribute("aria-checked"), "false");
     assert.equal(writes[0].review.auto, false);
     assert.equal(writes[0].review.providerId, review.providerId);
     assert.equal(writes[0].review.model, review.model);
@@ -227,8 +228,8 @@ test("review button follows the main picker, including localized bb, and unmount
       name: "Autoreview",
     });
     assert.equal(consent.disabled, true);
-    assert.equal(consent.checked, false);
-    assert.equal(picker.nextElementSibling, consent.closest("label"));
+    assert.equal(consent.getAttribute("aria-checked"), "false");
+    assert.equal(picker.nextElementSibling, consent);
     assert.ok(picker.querySelector('[data-icon="CircleCheck"]'));
     assert.ok(picker.querySelector('[data-icon="ChevronDown"]'));
     const main = slot.getByRole("button", { name: "Модель" });

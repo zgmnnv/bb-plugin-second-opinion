@@ -581,30 +581,50 @@ function Trigger() {
   );
   const agreed = !!saved && saved.auto !== false;
   async function toggle(on: boolean) {
-    if (!saved || autoSaving) return;
-    setAutoSaving(true);
+    if (!saved || !state || autoSaving) return;
     const review = { ...saved, auto: on };
+    const previous = state;
+    setAutoSaving(true);
+    // The composer cancels mousedown on a label, so this control is a button.
+    // Show the next mark immediately; the saved choice confirms it.
+    if (threadId) setData({ id: threadId, state: { ...state, review } });
+    else if (draftKey) remember(draftKey, review);
     try {
       if (threadId) {
         const next = await rpc.call("set", { threadId, review });
         setData({ id: threadId, state: next });
-      } else if (draftKey) remember(draftKey, review);
+      }
+    } catch {
+      if (threadId) setData({ id: threadId, state: previous });
+      else if (draftKey) remember(draftKey, saved);
     } finally {
       setAutoSaving(false);
     }
   }
   const consent = (
-    <label className="inline-flex h-8 cursor-pointer items-center gap-1 px-1 text-xs text-muted-foreground">
-      <input
-        type="checkbox"
-        className="size-3.5 shrink-0"
-        title="Autoreview"
-        checked={agreed}
-        disabled={!saved || autoSaving}
-        onChange={(e) => void toggle(e.target.checked)}
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={agreed}
+      title="Autoreview"
+      disabled={!saved || autoSaving}
+      className={
+        "inline-flex h-8 cursor-pointer items-center gap-1 px-1 text-xs disabled:opacity-50 " +
+        (agreed ? "text-foreground" : "text-muted-foreground")
+      }
+      onClick={() => void toggle(!agreed)}
+    >
+      <span
+        aria-hidden
+        className={
+          "size-3.5 shrink-0 rounded-sm border " +
+          (agreed
+            ? "border-foreground bg-foreground"
+            : "border-input bg-transparent")
+        }
       />
-      <span>Autoreview</span>
-    </label>
+      Autoreview
+    </button>
   );
   return (
     <>
