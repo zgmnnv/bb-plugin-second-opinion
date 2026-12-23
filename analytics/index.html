@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Second Opinion · Статистика</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script defer src="/dashboard.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="brand"><i></i>Second Opinion</span
+        ><span>Последние 30 дней</span>
+      </header>
+      <section id="login">
+        <h1>Статистика проверок</h1>
+        <form>
+          <label for="key">Ключ просмотра</label>
+          <div>
+            <input
+              type="password"
+              autocomplete="off"
+              required
+              id="key"
+              placeholder="dashboard.key"
+            /><button>Войти</button>
+          </div>
+        </form>
+        <p>
+          Ключ хранится на Mac mini в папке ~/Library/Application
+          Support/SecondOpinion/data. После перезагрузки страницы потребуется
+          ввести его снова.
+        </p>
+      </section>
+      <p role="alert" id="error"></p>
+      <section id="summary" hidden>
+        <div class="row">
+          <h1>Проверки</h1>
+          <div>
+            <button id="refresh">Обновить</button>
+            <button id="exit">Выйти</button>
+          </div>
+        </div>
+        <p id="subtitle"></p>
+        <div class="grid" id="totals"></div>
+        <div class="grid" id="charts"></div>
+        <p>
+          Только чаты с включённой отправкой. Один ключ соответствует одному
+          периоду согласия в чате. Повторные дни активности считаются по ключам.
+          День указан в UTC.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

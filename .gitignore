@@ -6,3 +6,7 @@ node_modules/
 *.log
 .ui-*.mjs
 preview.png
+*.key
+*.sqlite*
+*.db*
+__pycache__/

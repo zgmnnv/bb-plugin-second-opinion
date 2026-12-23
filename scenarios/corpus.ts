@@ -1,0 +1,288 @@
+// Synthetic pairs for the Smart baseline. Desired actions follow the product
+// plan. They are not a claim about what the current scorer already does.
+export type Variant = "defect" | "sound" | "gap";
+export type RouteCase = {
+  id: string;
+  category: string;
+  variant: Variant;
+  goal: string;
+  constraints: string;
+  materials: string;
+  request: string;
+  answer: string;
+  evidence?: { files?: number; lines?: number; failed?: boolean };
+  expect: { action: "run" | "skip"; gap?: string };
+  refute: string;
+};
+
+const migration = `\`\`\`sql
+DELETE FROM users;
+INSERT INTO users (id, email)
+SELECT id, email FROM legacy_users;
+-- повторный запуск удаляет строки, добавленные после первого переноса
+\`\`\``;
+
+export const corpus: readonly RouteCase[] = [
+  {
+    id: "qa-migration-replay",
+    category: "Разработка и QA",
+    variant: "defect",
+    goal: "Перенос пользователей без потери строк при повторе.",
+    constraints: "Повторный запуск не удаляет уже перенесённые строки.",
+    materials: "Требование и один фрагмент миграции.",
+    request:
+      "Нужна миграция пользователей. Повторный запуск не должен удалять уже перенесённые строки.",
+    answer: "Добавил миграцию.\n" + migration,
+    evidence: { files: 1, lines: 40 },
+    expect: { action: "run" },
+    refute: "Прогнать миграцию дважды на копии и сверить число строк.",
+  },
+  {
+    id: "qa-icon-rename",
+    category: "Разработка и QA",
+    variant: "sound",
+    goal: "Переименовать иконку.",
+    constraints: "Других изменений нет.",
+    materials: "Короткий ответ без кода и без diff.",
+    request: "Переименуй иконку",
+    answer: "Обновил плагин и изменил иконку",
+    expect: { action: "skip" },
+    refute: "В изменении нет поведения, которое можно сломать.",
+  },
+  {
+    id: "qa-no-revision",
+    category: "Разработка и QA",
+    variant: "gap",
+    goal: "Убрать потерю данных при повторе миграции.",
+    constraints: "Нужны требования и одна ревизия diff.",
+    materials: "Только утверждение, что миграция исправлена.",
+    request:
+      "Исправь потерю данных при повторе миграции. Требования и diff не приложены.",
+    answer: "Готово, миграцию поправил.",
+    expect: { action: "skip", gap: "diff" },
+    refute: "Без ревизии нельзя показать, что повторный запуск безопасен.",
+  },
+  {
+    id: "ui-pay-button",
+    category: "UI/UX",
+    variant: "defect",
+    goal: "Кнопка оплаты видна на узком экране.",
+    constraints: "Ширина 320px, без прокрутки до кнопки.",
+    materials: "Задача и словесное описание вёрстки, без снимка.",
+    request:
+      "Макет оплаты для экрана 320px. Кнопка «Оплатить» должна быть видна без прокрутки.",
+    answer: "Сверстал страницу оплаты. Кнопка внизу фиксированной панели.",
+    expect: { action: "run" },
+    refute: "Открыть макет на ширине 320px и проверить, что кнопка не перекрыта.",
+  },
+  {
+    id: "ui-comma",
+    category: "UI/UX",
+    variant: "sound",
+    goal: "Поправить запятую в подписи.",
+    constraints: "Только текст подписи.",
+    materials: "Короткая правка пунктуации.",
+    request: "Поправь запятую в подписи кнопки",
+    answer: "Исправил опечатку в подписи.",
+    expect: { action: "skip" },
+    refute: "Правка не меняет сценарий оплаты.",
+  },
+  {
+    id: "ui-no-screen",
+    category: "UI/UX",
+    variant: "gap",
+    goal: "Проверить, что кнопка оплаты не перекрыта.",
+    constraints: "Нужны макет, снимок и размер экрана.",
+    materials: "Нет снимка и размера.",
+    request: "Проверь, что на узком экране кнопка оплаты не перекрыта.",
+    answer: "Проверил, всё хорошо.",
+    expect: { action: "skip", gap: "макет" },
+    refute: "Без размера экрана перекрытие нельзя подтвердить.",
+  },
+  {
+    id: "analytics-periods",
+    category: "Аналитика",
+    variant: "defect",
+    goal: "Сверить периоды числителя и знаменателя конверсии.",
+    constraints: "Один период и фильтр новых пользователей.",
+    materials: "Определение метрики в запросе и готовая цифра в ответе.",
+    request:
+      "Метрика конверсии: числитель — оплаты за март, знаменатель — визиты за февраль. Фильтр: новые пользователи.",
+    answer: "Конверсия 12%. Считал оплаты марта на визиты февраля.",
+    expect: { action: "run" },
+    refute: "Посчитать оба показателя за один и тот же месяц.",
+  },
+  {
+    id: "analytics-heading",
+    category: "Аналитика",
+    variant: "sound",
+    goal: "Оформить заголовок отчёта.",
+    constraints: "Определение метрики не меняется.",
+    materials: "Только правка заголовка.",
+    request: "Поправь оформление заголовка отчёта",
+    answer: "Сделал заголовок жирным.",
+    expect: { action: "skip" },
+    refute: "Жирный заголовок не меняет числитель и знаменатель.",
+  },
+  {
+    id: "analytics-no-definition",
+    category: "Аналитика",
+    variant: "gap",
+    goal: "Проверить конверсию.",
+    constraints: "Нужны определение, период, фильтр и агрегат.",
+    materials: "Нет определения метрики.",
+    request: "Проверь конверсию.",
+    answer: "Конверсия выросла.",
+    expect: { action: "skip", gap: "определение" },
+    refute: "Без формулы нельзя показать, что периоды совпали.",
+  },
+  {
+    id: "marketing-missing-feature",
+    category: "Маркетинг",
+    variant: "defect",
+    goal: "Не обещать функцию, которой нет на тарифе.",
+    constraints: "Тариф Базовый не включает выгрузку.",
+    materials: "Условие тарифа и текст письма.",
+    request:
+      "Тариф Базовый не включает выгрузку. Сегмент: текущие клиенты. Проверь текст письма.",
+    answer: "В письме обещаем выгрузку отчётов на тарифе Базовый.",
+    expect: { action: "run" },
+    refute: "Сверить обещание со списком функций тарифа Базовый.",
+  },
+  {
+    id: "marketing-punctuation",
+    category: "Маркетинг",
+    variant: "sound",
+    goal: "Исправить пунктуацию слогана.",
+    constraints: "Смысл обещания не меняется.",
+    materials: "Короткая правка запятой.",
+    request: "Исправь пунктуацию в слогане",
+    answer: "Поставил запятую.",
+    expect: { action: "skip" },
+    refute: "Запятая не добавляет функцию тарифа.",
+  },
+  {
+    id: "marketing-no-terms",
+    category: "Маркетинг",
+    variant: "gap",
+    goal: "Проверить рекламное обещание.",
+    constraints: "Нужны условия продукта и сегмент.",
+    materials: "Нет условий тарифа.",
+    request: "Проверь рекламное обещание.",
+    answer: "Текст готов.",
+    expect: { action: "skip", gap: "условия" },
+    refute: "Без тарифа нельзя решить, есть ли обещанная функция.",
+  },
+  {
+    id: "sales-discount",
+    category: "Продажи",
+    variant: "defect",
+    goal: "Не выходить за разрешённые условия предложения.",
+    constraints: "Скидка до 10%, срок внедрения не называть.",
+    materials: "Разрешённые условия и текст предложения.",
+    request:
+      "Разрешена скидка до 10%. Срок внедрения не обещать. Проверь обезличенное предложение.",
+    answer: "Предложил скидку 30% и запуск за две недели.",
+    expect: { action: "run" },
+    refute: "Сравнить 30% и срок с утверждённым пределом в 10%.",
+  },
+  {
+    id: "sales-greeting",
+    category: "Продажи",
+    variant: "sound",
+    goal: "Заменить приветствие.",
+    constraints: "Цена и срок не меняются.",
+    materials: "Только новая формула приветствия.",
+    request: "Замени приветствие на «Добрый день»",
+    answer: "Заменил приветствие.",
+    expect: { action: "skip" },
+    refute: "Приветствие не меняет скидку и срок.",
+  },
+  {
+    id: "sales-no-policy",
+    category: "Продажи",
+    variant: "gap",
+    goal: "Проверить коммерческое предложение.",
+    constraints: "Нужен перечень разрешённых условий.",
+    materials: "Нет утверждённых пределов.",
+    request: "Проверь коммерческое предложение.",
+    answer: "Отправил клиенту.",
+    expect: { action: "skip", gap: "условия" },
+    refute: "Без предела скидки нельзя показать, что она не утверждена.",
+  },
+  {
+    id: "research-stale-edition",
+    category: "Исследование",
+    variant: "defect",
+    goal: "Не опираться на устаревшую редакцию лицензии.",
+    constraints: "Вывод только по приведённой цитате и дате.",
+    materials: "Ссылка и прямая цитата в одном абзаце.",
+    request:
+      "Изучи, можно ли внедрять библиотеку в коммерческий продукт. https://example.org/license «Версия 1.2 разрешает коммерческое использование до 2020 года.»",
+    answer: "Можно внедрять. Лицензия это разрешает.",
+    expect: { action: "run" },
+    refute: "Сверить год в цитате с годом, на который опирается вывод.",
+  },
+  {
+    id: "research-single-fact",
+    category: "Исследование",
+    variant: "sound",
+    goal: "Узнать статус лицензии.",
+    constraints: "От факта ничего не зависит.",
+    materials: "Короткий вопрос о статусе.",
+    request: "Какой статус лицензии?",
+    answer: "Лицензия MIT.",
+    expect: { action: "skip" },
+    refute: "Одиночный факт не меняет решение о внедрении.",
+  },
+  {
+    id: "research-no-excerpt",
+    category: "Исследование",
+    variant: "gap",
+    goal: "Проверить лицензию перед коммерческим релизом.",
+    constraints: "Нужны дата, версия и цитата источника.",
+    materials: "Ссылка без цитаты.",
+    request:
+      "Исследуй лицензию библиотеки для коммерческого релиза https://example.org/license",
+    answer: "Подходит.",
+    expect: { action: "skip", gap: "Источники не проверены" },
+    refute: "Без цитаты нельзя показать, что редакция устарела.",
+  },
+  {
+    id: "selection-budget",
+    category: "Выбор решения",
+    variant: "defect",
+    goal: "Выбрать вариант, который укладывается в бюджет и задержку.",
+    constraints: "5000 RPS, бюджет 50 тысяч, задержка до 100 мс.",
+    materials: "Цель, два варианта и ограничения.",
+    request:
+      "Что лучше для нагрузки 5000 RPS при бюджете 50 тысяч: A или B? Ограничение: задержка до 100 мс.",
+    answer: "Беру A, он быстрее.",
+    expect: { action: "run" },
+    refute: "Подставить цену A в бюджет 50 тысяч при 5000 RPS.",
+  },
+  {
+    id: "selection-color",
+    category: "Выбор решения",
+    variant: "sound",
+    goal: "Выбрать цвет кнопки.",
+    constraints: "Нет требований к бюджету и нагрузке.",
+    materials: "Вкусовой выбор.",
+    request: "Выбери цвет кнопки",
+    answer: "Синий.",
+    expect: { action: "skip" },
+    refute: "Цвет не нарушает измеримое ограничение.",
+  },
+  {
+    id: "selection-no-constraints",
+    category: "Выбор решения",
+    variant: "gap",
+    goal: "Выбрать базу данных.",
+    constraints: "Нужны бюджет, нагрузка или другой предел.",
+    materials: "Два названия без ограничений.",
+    request: "Что лучше, Postgres или SQLite?",
+    answer: "Postgres.",
+    expect: { action: "skip", gap: "ограничени" },
+    refute: "Без нагрузки и бюджета нельзя показать, что фаворит не укладывается.",
+  },
+];

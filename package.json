@@ -69,7 +69,8 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.mjs"
+    "test": "node --experimental-strip-types --test tests/*.mjs analytics/*.test.mjs",
+    "route": "node --experimental-strip-types scenarios/route.ts"
   },
   "private": true
 }

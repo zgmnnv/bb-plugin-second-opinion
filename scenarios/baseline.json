@@ -1,0 +1,23 @@
+{
+  "qa-migration-replay": "run",
+  "qa-icon-rename": "skip",
+  "qa-no-revision": "run",
+  "ui-pay-button": "skip",
+  "ui-comma": "skip",
+  "ui-no-screen": "skip",
+  "analytics-periods": "skip",
+  "analytics-heading": "skip",
+  "analytics-no-definition": "skip",
+  "marketing-missing-feature": "skip",
+  "marketing-punctuation": "skip",
+  "marketing-no-terms": "skip",
+  "sales-discount": "skip",
+  "sales-greeting": "skip",
+  "sales-no-policy": "skip",
+  "research-stale-edition": "run",
+  "research-single-fact": "skip",
+  "research-no-excerpt": "skip",
+  "selection-budget": "run",
+  "selection-color": "skip",
+  "selection-no-constraints": "skip"
+}
