@@ -59,6 +59,7 @@ const choice = z.object({
   reasoningLevel: z.string().min(1).optional(),
   mode: policy.optional(),
   custom: criteria.optional(),
+  auto: z.boolean().optional(),
 });
 type Choice = z.infer<typeof choice>;
 const target = z.object({ threadId: z.string().min(1) });
@@ -94,6 +95,7 @@ type Evidence = {
   files?: number;
   lines?: number;
   failed?: boolean;
+  auto?: boolean;
 };
 const followUp =
   /^(?:(?:ок|да|хорошо|давай|ладно)[,!. ]*)?(?:да|ок|давай|делай|продолжай|внедряй|приступай|реализуй|выполняй|исправь|сделай|go ahead|do it|continue|proceed)(?:\s+(?:это|так|дальше|первый вариант|второй вариант))?[.!…\s]*$/iu;
@@ -126,6 +128,7 @@ export function decide(
   if (!a) return skip("Нет ответа");
   if (evidence.once === "force" || explicitReview(q))
     return run("Явный запрос", previous);
+  if (evidence.auto === false) return skip("Autoreview выключен");
 
   const task = instructions(previous || q);
   const subject = task + "\n" + instructions(a);
@@ -263,6 +266,7 @@ function evidenceFor(rows: Rows, seq: number): Evidence & { changes: string } {
         row.role === "user" &&
         row.initiator === "user" &&
         !row.senderThreadId &&
+        !row.systemMessageKind &&
         row.messageSeq < seq &&
         row.turnRequest?.status !== "rejected"
       )
@@ -341,14 +345,48 @@ function userMessage(rows: Rows): { text: string; seq: number } | null {
       }
     }
     if (row.kind === "conversation" && row.role === "user") {
+      if (row.turnRequest?.status === "rejected") return null;
       if (
         row.initiator !== "user" ||
         row.senderThreadId ||
-        row.turnRequest?.status === "rejected"
+        row.systemMessageKind
       )
-        return null;
+        continue;
       return { text: row.text, seq: row.messageSeq };
     }
+  }
+  return null;
+}
+// A system notice can share the turn with the human request. Scope the request
+// to the turn whose answer just finished, so the notice does not hide it and
+// does not borrow an older request.
+function requestForAnswer(
+  rows: Rows,
+  answer: string,
+): { text: string; seq: number } | null | undefined {
+  const wanted = answer.trim();
+  let sawAssistant = false;
+  function walk(items: Rows): Rows | null {
+    for (const row of [...items].reverse()) {
+      if (row.kind !== "turn" || !row.children) continue;
+      const nested = walk(row.children);
+      if (nested) return nested;
+      const text = finalAnswer(row.children);
+      if (!text) continue;
+      sawAssistant = true;
+      if (text === wanted) return row.children;
+    }
+    return null;
+  }
+  const turn = walk(rows);
+  if (!sawAssistant) return undefined;
+  if (!turn) return null;
+  for (const row of [...turn].reverse()) {
+    if (row.kind !== "conversation" || row.role !== "user") continue;
+    if (row.turnRequest?.status === "rejected") return null;
+    if (row.initiator !== "user" || row.senderThreadId || row.systemMessageKind)
+      continue;
+    return { text: row.text, seq: row.messageSeq };
   }
   return null;
 }
@@ -366,9 +404,11 @@ export default function plugin(bb: BbPluginApi) {
     const saved = await store.get<Choice>("review/" + id);
     if (!saved) return null;
     // Older Custom profiles have no independent-review criteria.
-    return saved.custom
-      ? { ...saved, custom: { ...smart, ...saved.custom } }
-      : saved;
+    if (!saved.custom) return saved;
+    const { notify: _retired, ...custom } = saved.custom as Criteria & {
+      notify?: boolean;
+    };
+    return { ...saved, custom: { ...smart, ...custom } };
   };
   async function update(id: string, status: string) {
     await store.set("status/" + id, status);
@@ -564,8 +604,8 @@ export default function plugin(bb: BbPluginApi) {
     read: ({ threadId }) => read(threadId),
     set: async ({ threadId, review }) => {
       const t = await bb.sdk.threads.get({ threadId });
-      if (review && (t.parentThreadId || t.providerId === review.providerId))
-        throw new Error("Выберите другого провайдера в основном диалоге.");
+      if (review && t.parentThreadId)
+        throw new Error("Ревью доступно в основном диалоге.");
       await set(threadId, review);
       return read(threadId);
     },
@@ -577,12 +617,11 @@ export default function plugin(bb: BbPluginApi) {
     const submission = ctx.experimental_submission;
     if (ctx.parentThreadId || ctx.thread.parentThreadId)
       return { action: "proceed" };
-    if (ctx.initiator !== "user" || ctx.senderThreadId) {
-      if (ctx.attempt === "start-turn") {
-        armed.delete(id);
-      }
+    // A child outcome arrives as a system notice. It must not arm a review,
+    // and it must not clear an arm that belongs to a newer human request.
+    const notice = ctx.queuedMessages?.some((row) => row.systemNotice);
+    if (ctx.initiator !== "user" || ctx.senderThreadId || notice)
       return { action: "proceed" };
-    }
     try {
       let once: "force" | "skip" | "auto" = "auto";
       if (submission?.pluginId === bb.pluginId) {
@@ -591,12 +630,7 @@ export default function plugin(bb: BbPluginApi) {
           .safeParse(submission.data);
         if (override.success) once = override.data.once;
         const result = choice.safeParse(submission.data);
-        if (
-          result.success &&
-          result.data.providerId !== ctx.requestedExecution.providerId
-        ) {
-          await set(id, result.data);
-        }
+        if (result.success) await set(id, result.data);
       }
       if (await get(id)) {
         if (ctx.attempt === "start-turn" || !armed.has(id) || once === "skip")
@@ -626,17 +660,21 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = thread.id;
     await refreshChild(thread);
-    const { once, main } = armed.get(id) ?? { once: "auto", main: "" };
-    if (
-      !armed.delete(id) ||
-      running.has(id) ||
-      !lastAssistantText?.trim() ||
-      thread.parentThreadId ||
-      thread.archivedAt ||
-      thread.deletedAt
-    )
+    if (thread.parentThreadId || thread.archivedAt || thread.deletedAt) {
+      armed.delete(id);
       return;
-    running.add(id);
+    }
+    if (!lastAssistantText?.trim()) {
+      armed.delete(id);
+      return;
+    }
+    // A launch already in flight owns this idle. A service turn does not take
+    // the slot: that happens only after a human request is found.
+    if (running.has(id)) return;
+    const slot = armed.get(id);
+    if (!slot) return;
+    const { once, main } = slot;
+    let claimed = false;
     const meta: RecordInput = {
       main,
       review: "",
@@ -668,10 +706,10 @@ export default function plugin(bb: BbPluginApi) {
         mode === "custom" && selected.custom ? selected.custom : smart;
       Object.assign(meta, { review: model, mode, threshold: rules.threshold });
       const environmentId = thread.environmentId;
-      if (!environmentId || thread.providerId === providerId)
+      if (!environmentId)
         return await stop(
           "provider",
-          "Ревью пропущено. Проверьте окружение и выбор провайдера.",
+          "Ревью пропущено. Проверьте окружение.",
         );
       const { rows } = await bb.sdk.threads.timeline({
         threadId: id,
@@ -679,11 +717,15 @@ export default function plugin(bb: BbPluginApi) {
         includeNestedRows: true,
         deferContent: false,
       });
-      const message = userMessage(rows);
-      if (
-        !message ||
-        message.seq <= ((await store.get<number>("seq/" + id)) ?? -1)
-      )
+      const scoped = requestForAnswer(rows, lastAssistantText);
+      const message = scoped === undefined ? userMessage(rows) : scoped;
+      // No human request: leave the arm, and do not hold the launch slot.
+      if (!message) return;
+      if (running.has(id)) return;
+      running.add(id);
+      claimed = true;
+      armed.delete(id);
+      if (message.seq <= ((await store.get<number>("seq/" + id)) ?? -1))
         return;
       await store.set("decision/" + id, message.seq);
       meta.seq = message.seq;
@@ -692,7 +734,11 @@ export default function plugin(bb: BbPluginApi) {
         mode,
         message.text,
         lastAssistantText,
-        { ...facts, once: once === "auto" ? undefined : once },
+        {
+          ...facts,
+          once: once === "auto" ? undefined : once,
+          ...(selected.auto === false ? { auto: false } : {}),
+        },
         selected.custom,
       );
 
@@ -727,7 +773,9 @@ export default function plugin(bb: BbPluginApi) {
         return await stop(
           decision.smart
             ? "score"
-            : /отменено|Без ревью/.test(decision.reason)
+            : /отменено|Без ревью|Autoreview выключен/.test(
+                decision.reason,
+              )
               ? "refused"
               : "routine",
           "Пропуск · " + decision.reason,
@@ -813,7 +861,6 @@ export default function plugin(bb: BbPluginApi) {
       const latest = await get(id);
       if (
         current.status !== "idle" ||
-        current.providerId === providerId ||
         current.archivedAt ||
         current.parentThreadId ||
         latest?.model !== model ||
@@ -831,8 +878,7 @@ export default function plugin(bb: BbPluginApi) {
         projectId: thread.projectId,
         environment: { type: "reuse", environmentId },
         parentThreadId: id,
-        parentNotifications:
-          mode === "custom" && selected.custom?.notify ? "auto" : "off",
+        parentNotifications: selected.auto !== false ? "auto" : "off",
         providerId,
         model,
         ...(reasoningLevel ? { reasoningLevel } : {}),
@@ -870,7 +916,7 @@ export default function plugin(bb: BbPluginApi) {
           : "Не удалось подтвердить запуск. Проверьте дочерние диалоги.",
       );
     } finally {
-      running.delete(id);
+      if (claimed) running.delete(id);
     }
   });
 }

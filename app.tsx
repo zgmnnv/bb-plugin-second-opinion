@@ -47,6 +47,8 @@ type Choice = {
   reasoningLevel?: string;
   mode?: Mode;
   custom?: Criteria;
+  // Absent on older saved choices: those already opted into automatic review.
+  auto?: boolean;
 };
 type Model = Choice & {
   levels: { id: string; label: string; description: string }[];
@@ -121,10 +123,6 @@ function DraftSubmission() {
     const clear = () => {
       if (drafts.get(key) === review) remember(key, null);
     };
-    if (c.selection?.providerId === review.providerId) {
-      clear();
-      return;
-    }
     const unsubscribe = c.onSubmitted(clear);
     let node = anchor.current?.parentElement;
     // Banners can be siblings of the form. Never bind across composers.
@@ -201,7 +199,7 @@ function DraftSubmission() {
       form.removeEventListener("submit", send, true);
       form.removeEventListener("keydown", enter, true);
     };
-  }, [c, key, review, c.selection?.providerId]);
+  }, [c, key, review]);
   if (!key || !review) return null;
   return (
     <span
@@ -362,7 +360,8 @@ function Decision({ threadId, seq }: { threadId: string; seq: number }) {
 }
 function Trigger() {
   const composer = useComposer();
-  const { state, threadId, setData } = useReview();
+  const { state, threadId, setData, draftKey, rpc } = useReview();
+  const [autoSaving, setAutoSaving] = useState(false);
   const [preview, setPreview] = useState<Model | null>();
   const [catalog, setCatalog] = useState<{
     providerId: string;
@@ -580,10 +579,45 @@ function Trigger() {
       </Popover.Portal>
     </Popover.Root>
   );
+  const agreed = !!saved && saved.auto !== false;
+  async function toggle(on: boolean) {
+    if (!saved || autoSaving) return;
+    setAutoSaving(true);
+    const review = { ...saved, auto: on };
+    try {
+      if (threadId) {
+        const next = await rpc.call("set", { threadId, review });
+        setData({ id: threadId, state: next });
+      } else if (draftKey) remember(draftKey, review);
+    } finally {
+      setAutoSaving(false);
+    }
+  }
+  const consent = (
+    <label className="inline-flex h-8 cursor-pointer items-center gap-1 px-1 text-xs text-muted-foreground">
+      <input
+        type="checkbox"
+        className="size-3.5 shrink-0"
+        title="Autoreview"
+        checked={agreed}
+        disabled={!saved || autoSaving}
+        onChange={(e) => void toggle(e.target.checked)}
+      />
+      <span>Autoreview</span>
+    </label>
+  );
   return (
     <>
       <span hidden ref={origin} />
-      {!state?.child && target && createPortal(control, target)}
+      {!state?.child &&
+        target &&
+        createPortal(
+          <>
+            {control}
+            {consent}
+          </>,
+          target,
+        )}
     </>
   );
 }
@@ -686,11 +720,6 @@ function Rules({
                   {flags[k]}
                 </label>
               ))}
-              {values.notify && (
-                <p className="text-muted-foreground">
-                  Ответ основной модели может расходовать дополнительные токены.
-                </p>
-              )}
             </>
           )}
         </fieldset>
@@ -1314,7 +1343,6 @@ function Picker({
   const sdk = useSdk();
   const env = c.scope.kind === "thread" ? c.scope.environmentId : null;
   const projectId = c.scope.projectId;
-  const main = c.selection?.providerId;
   const [models, setModels] = useState<Model[]>();
   const [choice, setChoice] = useState<Choice | null | undefined>();
   const [error, setError] = useState("");
@@ -1340,7 +1368,6 @@ function Picker({
         providers
           .filter(
             (p) =>
-              p.id !== main &&
               p.available &&
               p.capabilities.permissionModes.includes("accept-edits"),
           )
@@ -1379,7 +1406,7 @@ function Picker({
     return () => {
       live = false;
     };
-  }, [sdk, main, env, projectId]);
+  }, [sdk, env, projectId]);
   useEffect(() => {
     setMode(undefined);
     setConfig(undefined);
@@ -1445,6 +1472,8 @@ function Picker({
               : state?.review?.custom
                 ? { custom: config }
                 : {}),
+            // A newly chosen model stays manual until the row checkbox is set.
+            auto: !!state?.review && state.review.auto !== false,
           }
         : null;
       const next = threadId
@@ -1804,7 +1833,7 @@ function Picker({
                   aria-pressed={!!selected && mode === "smart"}
                   className={segment}
                   disabled={!selected || saving}
-                  title="Проверять важные задачи автоматически"
+                  title="Autoreview"
                   onClick={() => {
                     setMode("smart");
                     setPanel(null);

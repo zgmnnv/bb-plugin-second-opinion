@@ -79,14 +79,15 @@ for (const kind of ["thread", "new-thread"])
       },
     );
     try {
-      const option = await slot.findByRole("option", { name: "Opus" });
-      const tab = slot.getByRole("tab", { name: "claude" });
+      const codex = await slot.findByRole("tab", { name: "codex" });
+      assert.equal(codex.getAttribute("aria-selected"), "true");
+      const claude = slot.getByRole("tab", { name: "claude" });
       assert.ok(
-        tab.querySelector(
+        claude.querySelector(
           '[data-provider-kind="agent"][data-provider-id="claude"]',
         ),
       );
-      assert.equal(slot.queryByRole("tab", { name: "codex" }), null);
+      const option = slot.getByRole("option", { name: "Opus" });
       assert.equal(slot.queryByRole("combobox"), null);
       fireEvent.click(option);
       assert.equal(option.getAttribute("aria-selected"), "true");
@@ -95,7 +96,12 @@ for (const kind of ["thread", "new-thread"])
       fireEvent.click(await slot.findByText("Сохранить"));
       if (kind === "thread")
         await waitFor(() =>
-          assert.deepEqual(saved, [{ threadId: "t", review }]),
+          assert.deepEqual(saved, [
+            {
+              threadId: "t",
+              review: { providerId: "codex", model: "opus", auto: false },
+            },
+          ]),
         );
       else {
         assert.equal(slot.inspection.composer.draft.text, "Hello");
@@ -163,6 +169,47 @@ test("saved review button uses the provider icon and catalog name, with effort i
     assert.equal(button.textContent, "Opus");
     assert.ok(button.querySelector('[data-provider-id="claude"]'));
     assert.equal(button.querySelector('[data-icon="CircleCheck"]'), null);
+    const consent = slot.getByRole("checkbox", {
+      name: "Autoreview",
+    });
+    assert.equal(button.nextElementSibling, consent.closest("label"));
+    assert.equal(consent.checked, true);
+    assert.deepEqual(slot.inspection.composer.submits, []);
+  } finally {
+    slot.lifecycle.unmount();
+  }
+});
+test("the consent checkbox turns automatic review off without changing the model", async () => {
+  const { createElement: h } = await import("react");
+  const writes = [];
+  const slot = renderReviewButton(h, {
+    composer: {
+      scope: {
+        kind: "thread",
+        projectId: "p",
+        threadId: "saved",
+        environmentId: "e",
+      },
+      selection,
+    },
+    sdk,
+    rpc: {
+      read: () => ({ review, status: "", child: false }),
+      set: (input) => {
+        writes.push(input);
+        return { review: input.review, status: "", child: false };
+      },
+    },
+  });
+  try {
+    const box = await slot.findByRole("checkbox", {
+      name: "Autoreview",
+    });
+    fireEvent.click(box);
+    await waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(writes[0].review.auto, false);
+    assert.equal(writes[0].review.providerId, review.providerId);
+    assert.equal(writes[0].review.model, review.model);
     assert.deepEqual(slot.inspection.composer.submits, []);
   } finally {
     slot.lifecycle.unmount();
@@ -176,6 +223,12 @@ test("review button follows the main picker, including localized bb, and unmount
   });
   try {
     const picker = await slot.findByRole("button", { name: /review model/ });
+    const consent = slot.getByRole("checkbox", {
+      name: "Autoreview",
+    });
+    assert.equal(consent.disabled, true);
+    assert.equal(consent.checked, false);
+    assert.equal(picker.nextElementSibling, consent.closest("label"));
     assert.ok(picker.querySelector('[data-icon="CircleCheck"]'));
     assert.ok(picker.querySelector('[data-icon="ChevronDown"]'));
     const main = slot.getByRole("button", { name: "Модель" });
@@ -240,7 +293,7 @@ test("disable uses an explicit action and never sends a prompt", async () => {
   }
 });
 
-test("provider tabs support arrow keys, filter the main provider and never save on navigation", async () => {
+test("provider tabs support arrow keys, include the main provider and never save on navigation", async () => {
   const writes = [];
   const slot = renderSlot(
     ui.experimental_popups[0],
@@ -282,8 +335,11 @@ test("provider tabs support arrow keys, filter the main provider and never save 
     },
   );
   try {
-    const first = await slot.findByRole("tab", { name: "claude" });
-    assert.equal(slot.getAllByRole("tab").length, 2);
+    const main = await slot.findByRole("tab", { name: "codex" });
+    assert.equal(main.getAttribute("aria-selected"), "false");
+    const first = slot.getByRole("tab", { name: "claude" });
+    assert.equal(first.getAttribute("aria-selected"), "true");
+    assert.equal(slot.getAllByRole("tab").length, 3);
     fireEvent.keyDown(first, { key: "ArrowRight" });
     assert.equal(
       document.activeElement,
@@ -298,7 +354,7 @@ test("provider tabs support arrow keys, filter the main provider and never save 
       assert.deepEqual(writes, [
         {
           threadId: "t",
-          review: { providerId: "acp-grok", model: "grok-4.7" },
+          review: { providerId: "acp-grok", model: "grok-4.7", auto: true },
         },
       ]),
     );
@@ -371,7 +427,7 @@ test("Smart default, Custom edits, reset and save apply only in the selected dia
     assert.equal(writes[0].threadId, "t");
     assert.equal(writes[0].review.mode, "custom");
     assert.equal(writes[0].review.custom.code, 4);
-    assert.equal(writes[0].review.custom.notify, false);
+    assert.equal("notify" in writes[0].review.custom, false);
   } finally {
     slot.lifecycle.unmount();
   }
@@ -800,7 +856,16 @@ for (const method of ["Enter", "submit", "off"]) {
           slot.inspection.composer.submits,
           method === "off"
             ? []
-            : [{ experimental_data: { ...review, reasoningLevel: "high" } }],
+            : [
+                {
+                  experimental_data: {
+                    providerId: "codex",
+                    model: "opus",
+                    reasoningLevel: "high",
+                    auto: false,
+                  },
+                },
+              ],
         );
       } finally {
         slot.lifecycle.unmount();

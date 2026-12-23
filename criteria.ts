@@ -18,7 +18,6 @@ export const smart = {
   followUps: true,
   cosmetic: true,
   skipRoutine: true,
-  notify: false,
 };
 export type Criteria = typeof smart;
 export const weights = {
@@ -44,7 +43,6 @@ export const flags = {
   followUps: "Учитывать задачу при «делай»",
   cosmetic: "Снижать вес мелких правок оформления",
   skipRoutine: "Пропускать статусы и уточнения",
-  notify: "Вызывать main model после ревью",
 };
 export function settingsKey(c: Criteria) {
   return Object.keys(smart)

@@ -1,27 +1,29 @@
 # Second Opinion
 
-**Version 0.5.0** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
+**Version 0.5.1** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
 
 A second model checks the answer before you rely on it. Smart decides on your machine whether that check is worth a model call, so ordinary chat does not spend a review.
 
 The interface of the plugin is in Russian. This page is the English guide. The same guide in Russian is [README.ru.md](README.ru.md). The catalog shows one short English sentence, because bb stores `bb.description` as a single string. The Russian sentence is in the Russian guide.
 
-## Version 0.5.0
+## Version 0.5.1
+
+The reviewer can be a model of the same provider. Autoreview, to the right of that model, returns the result to the original thread once. A service turn does not start a second review and does not drop a request that was already accepted. When one turn contains both, the review uses the human request.
 
 Reviews are named after the task. `/review` and `/ревью` work at the start or the end of a message. History and the skip reason open beside the model list. The reviewer returns every finding. Any file change that bb recorded in the thread starts a review, including Markdown skills and rules.
 
-This version is the current `main`. It is not a release tag yet, so the bb catalog does not read it until a tag such as `v0.5.0` is published. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
+This version is the current `main`. It is not a release tag yet, so the bb catalog does not read it until a tag such as `v0.5.1` is published. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
 ## What you get
 
-- A review from a different provider, in a child thread, after the main answer is finished.
+- A review in a child thread after the main answer is finished. The reviewer can be another model of the same provider.
 - Smart scoring on your machine for code, pull requests, research, and technical choices.
 - A review as soon as bb records one changed file, including `.md`, styles, and images.
 - Custom weights and a threshold when you want a different bar.
 - `/review` or `/ревью` at either end of a message for one forced review. «Отправить с ревью» and «Без ревью» do the same for the current draft.
 - A task title on the review thread, local history, a token estimate, and optional statistics that stay off until you allow them.
 
-Requires bb 0.52 or newer and two providers with different identifiers. The reviewer needs `accept-edits`. Provider charges apply to a review. The local decision itself does not call a model.
+Requires bb 0.52 or newer. The reviewer needs `accept-edits` and can be another model of the same provider. Provider charges apply to a review. The local decision itself does not call a model.
 
 ## Install
 
@@ -37,7 +39,7 @@ bb plugin install .
 
 Review is off until you choose a model. Open **review model** next to the main model, or through «+» on a narrow bar. Pick a provider, a model, and a mode, then press «Сохранить». You can do this before typing. The button then shows the provider icon and the model name. Close the menu without saving to keep the previous choice. Saving does not send a message. «Выкл.» and «Отключить» stop new reviews. A review that already started keeps running.
 
-In a new chat the choice stays in the window for that project and draft. After a reload, choose it again before the first send. Send the first request with Enter or the main send button. The plugin attaches the choice to that request, and bb stores it for the created thread. If you switch the main provider to the review provider, the draft choice is cleared. For a scheduled or other special first send, set the review after the thread exists.
+In a new chat the choice stays in the window for that project and draft. After a reload, choose it again before the first send. Send the first request with Enter or the main send button. The plugin attaches the choice to that request, and bb stores it for the created thread. The choice stays if the main provider is the review provider. For a scheduled or other special first send, set the review after the thread exists.
 
 «Глубина» lists the reasoning levels bb reports for the selected model. «Авто» leaves the level to the provider. Changing the model clears the depth. If a level you picked is no longer available, the plugin shows a skip reason and does not start a different configuration. Depth can change cost and time.
 
@@ -77,13 +79,13 @@ In the last three cases the plugin leaves the main model's final verdict out of 
 
 ## Custom
 
-Settings open to the side. In a narrow window they take the place of the model list. Press «Сохранить» while the settings are open. The close icon on the side panel, and «Модели» in a narrow window, return to the model list. Edits stay in the draft until you save or close the menu. The starting values match Smart. Weights run from 0 to 5, and the threshold from 1 to 35. A weight of zero disables that criterion. If every weight is zero, only an explicit review request remains. The «Объём» tab sets size limits. «Условия» sets context, filters, and whether the main model is notified. «Сбросить к Smart» restores the defaults. Changes apply after you save.
+Settings open to the side. In a narrow window they take the place of the model list. Press «Сохранить» while the settings are open. The close icon on the side panel, and «Модели» in a narrow window, return to the model list. Edits stay in the draft until you save or close the menu. The starting values match Smart. Weights run from 0 to 5, and the threshold from 1 to 35. A weight of zero disables that criterion. If every weight is zero, only an explicit review request remains. The «Объём» tab sets size limits. «Условия» sets context and filters. «Сбросить к Smart» restores the defaults. Changes apply after you save.
 
 ## Cost and results
 
-The score does not call a model. A review creates a visible child thread with another provider in the same working folder. Its title is the kind of work and a short phrase from the task, without the model name. The labels are «PR», «Исследование», «Выбор», «Код», «Архитектура», and «Проверка». The plugin sends up to 1,400 characters of the task and 3,400 characters of the answer. On a follow-up, the earlier wording shares the task budget. For an independent check, excerpts or the change replace the answer inside the same budget. A decision may send up to 4,800 characters of the task. When the plugin shortens text, it keeps the beginning, the end, and important conditions from the middle when it can, and it marks the context as incomplete. The full dialogue, files, and attachments are not forwarded. A filter for some key formats stops a send that looks like a secret. It does not guarantee that every secret is caught. The reviewer is asked to list every finding, with no cap on the number, and to work without tools. That is an instruction, not a hard limit on the answer. The agent still receives bb's system context. `accept-edits` can write files. Account for the provider's access to the folder and for the API cost.
+The score does not call a model. A review creates a visible child thread with the chosen provider in the same working folder. Its title is the kind of work and a short phrase from the task, without the model name. The labels are «PR», «Исследование», «Выбор», «Код», «Архитектура», and «Проверка». The plugin sends up to 1,400 characters of the task and 3,400 characters of the answer. On a follow-up, the earlier wording shares the task budget. For an independent check, excerpts or the change replace the answer inside the same budget. A decision may send up to 4,800 characters of the task. When the plugin shortens text, it keeps the beginning, the end, and important conditions from the middle when it can, and it marks the context as incomplete. The full dialogue, files, and attachments are not forwarded. A filter for some key formats stops a send that looks like a secret. It does not guarantee that every secret is caught. The reviewer is asked to list every finding, with no cap on the number, and to work without tools. That is an instruction, not a hard limit on the answer. The agent still receives bb's system context. `accept-edits` can write files. Account for the provider's access to the folder and for the API cost.
 
-By default the main model is not called again after a review. The latest decision is on the action row of the request. Open **review model** and expand the decision row. «Сопоставить выводы» prepares a draft for the latest review in an empty composer. Send it after you read it. That is a separate request to the main model. The row shows why the review ran or was skipped, a link, and the statistics of the latest review. Custom can turn on a call to the main model after the review. bb notifications can also cause extra calls when a review is blocked or fails.
+With Autoreview on, bb returns the review to the original thread and starts another turn of the main model, which decides what to do with the findings. That turn does not start another review. bb's notice is not a human request, so the models do not call each other in a loop. The next review waits for a new message from the person. With Autoreview off, that turn does not start. The draft control «Сопоставить выводы · в черновик» is only inside the decision row of **review model**, and only while the composer is empty. It asks the main model not to change anything. The decision status is on the request row. bb notifications can also cause extra calls when a review is blocked or fails.
 
 The counter uses the latest cumulative `tokenUsage.total` from the child thread. During a review those numbers are partial. Cache is shown separately and is not added to the total. If the provider sends no usage, the cost is unknown. The main model's usage and the money price are not in this counter.
 

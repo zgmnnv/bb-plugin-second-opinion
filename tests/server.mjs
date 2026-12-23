@@ -22,6 +22,10 @@ function setup() {
     text: "/review request",
     messageSeq: 21,
   };
+  const rows = [
+    message,
+    { kind: "turn", status: "completed", children: [] },
+  ];
   const provider = {
     id: review.providerId,
     available: true,
@@ -76,12 +80,7 @@ function setup() {
                   },
                 ],
               }
-            : {
-                rows: [
-                  message,
-                  { kind: "turn", status: "completed", children: [] },
-                ],
-              },
+            : { rows },
         spawn: async (opts) => {
           calls.push(opts);
           return { id: "child" };
@@ -95,6 +94,7 @@ function setup() {
     calls,
     provider,
     message,
+    rows,
     handlers,
     read: () => handlers.read({ threadId: "t" }),
     set: (value) => handlers.set({ threadId: "t", review: value }),
@@ -192,18 +192,277 @@ test("no full access fallback, no substitution", async () => {
   assert.equal(x.calls.length, 0);
   assert.match((await x.read()).status, /недоступна/);
 });
-test("children, same provider, and system notifications excluded", async () => {
+test("same provider can review; children and system notifications cannot", async () => {
   const x = setup();
-  await assert.rejects(x.set({ ...review, providerId: "codex" }));
+  x.thread.providerId = review.providerId;
   await x.set(review);
+  await x.dispatch({
+    requestedExecution: { providerId: review.providerId, model: "main-model" },
+    experimental_submission: { pluginId: "second-opinion", data: review },
+  });
+  await x.idle("Ответ основной модели");
+  assert.equal(x.calls.length, 1);
+  assert.equal(x.calls[0].providerId, review.providerId);
+  assert.equal(x.calls[0].model, review.model);
+  assert.match(x.calls[0].prompt, /Ответ основной модели/);
+  const data = JSON.parse(x.calls[0].prompt.split("\n").at(-1));
+  assert.equal(data.request, "request");
+  assert.equal(data.answer, "Ответ основной модели");
+  x.calls.length = 0;
   x.message.initiator = "system";
-  await x.dispatch();
+  x.message.messageSeq++;
+  await x.dispatch({
+    requestedExecution: { providerId: review.providerId },
+  });
   await x.idle();
   x.thread.parentThreadId = "parent";
-  await assert.rejects(x.set(review));
-  await x.dispatch();
+  await assert.rejects(x.set(review), /основном диалоге/);
+  await x.dispatch({
+    requestedExecution: { providerId: review.providerId },
+  });
   await x.idle();
   assert.equal(x.calls.length, 0);
+});
+test("the same model can review without starting another review from the child", async () => {
+  const x = setup();
+  x.thread.providerId = review.providerId;
+  const choice = { ...review, auto: true };
+  await x.set(choice);
+  assert.equal((await x.read()).review.model, review.model);
+  await x.dispatch({
+    requestedExecution: { providerId: review.providerId, model: review.model },
+  });
+  await x.idle("Ответ основной модели");
+  assert.equal(x.calls.length, 1);
+  assert.equal(x.calls[0].providerId, review.providerId);
+  assert.equal(x.calls[0].model, review.model);
+  assert.equal(x.calls[0].parentThreadId, "t");
+  assert.equal(x.calls[0].parentNotifications, "auto");
+  assert.equal(x.thread.providerId, review.providerId);
+  await x.handlers["thread.idle"]({
+    thread: {
+      id: "child",
+      parentThreadId: "t",
+      originPluginId: "second-opinion",
+    },
+    lastAssistantText: "Повтор не нужен",
+  });
+  assert.equal(x.calls.length, 1);
+});
+test("autoreview wakes the parent once and does not review that wake", async () => {
+  const x = setup();
+  await x.set({ ...review, auto: true });
+  x.message.text = "Исправь авторизацию";
+  await x.dispatch({ attempt: "start-turn" });
+  await x.idle("Готово: правка авторизации");
+  assert.equal(x.calls.length, 1);
+  assert.equal(x.calls[0].parentNotifications, "auto");
+  const wake = {
+    kind: "conversation",
+    role: "user",
+    initiator: "system",
+    senderThreadId: null,
+    systemMessageKind: "child-completed",
+    text: "[bb system]\n\n@thread:child completed:\n\nИсправь миграцию и авторизацию заново",
+    messageSeq: x.message.messageSeq + 1,
+  };
+  x.rows.push(wake);
+  const notice = {
+    initiator: "system",
+    senderThreadId: null,
+    attempt: "start-turn",
+    queuedMessages: [
+      { systemNotice: { kind: "child-completed", subject: null } },
+    ],
+  };
+  await x.dispatch(notice);
+  await Promise.all([
+    x.idle("Внёс правки по ревью: новая реализация авторизации"),
+    x.idle("Повтор того же хода"),
+  ]);
+  assert.equal(x.calls.length, 1);
+  wake.initiator = "user";
+  wake.messageSeq += 1;
+  await x.dispatch({ ...notice, initiator: "user", senderThreadId: null });
+  await x.idle("Ещё одна правка авторизации");
+  await x.dispatch({
+    initiator: "user",
+    senderThreadId: null,
+    attempt: "start-turn",
+  });
+  await x.idle("И ещё правка авторизации");
+  assert.equal(x.calls.length, 1);
+  x.rows.push({
+    kind: "conversation",
+    role: "user",
+    initiator: "user",
+    text: "Исправь биллинг",
+    messageSeq: wake.messageSeq + 1,
+  });
+  await x.dispatch({ attempt: "start-turn" });
+  await x.idle("Готово: биллинг");
+  assert.equal(x.calls.length, 2);
+  assert.equal(x.calls[1].parentNotifications, "auto");
+});
+test("a service row in the same turn does not hide the human request", async () => {
+  const x = setup();
+  await x.set({ ...review, auto: true });
+  x.rows.length = 0;
+  x.rows.push({
+    kind: "turn",
+    status: "completed",
+    children: [
+      {
+        kind: "conversation",
+        role: "user",
+        initiator: "user",
+        text: "Исправь авторизацию",
+        messageSeq: 30,
+      },
+      {
+        kind: "conversation",
+        role: "user",
+        initiator: "system",
+        systemMessageKind: "child-completed",
+        text: "[bb system]\n\nперепиши всё заново",
+        messageSeq: 31,
+      },
+    ],
+  });
+  await x.dispatch({ attempt: "start-turn" });
+  await x.idle("Готово: авторизация");
+  assert.equal(x.calls.length, 1);
+  const data = JSON.parse(x.calls[0].prompt.split("\n").at(-1));
+  assert.equal(data.request, "Исправь авторизацию");
+  assert.equal(data.answer, "Готово: авторизация");
+});
+test("a service start-turn does not cancel a newer request", async () => {
+  const x = setup();
+  await x.set({ ...review, auto: true });
+  x.message.text = "Исправь авторизацию";
+  await x.dispatch({ attempt: "start-turn" });
+  await x.idle("Готово: авторизация");
+  assert.equal(x.calls.length, 1);
+  x.message.text = "Исправь биллинг";
+  x.message.messageSeq++;
+  await x.dispatch({ attempt: "start-turn" });
+  await x.dispatch({
+    initiator: "system",
+    senderThreadId: null,
+    attempt: "start-turn",
+    queuedMessages: [
+      { systemNotice: { kind: "child-completed", subject: null } },
+    ],
+  });
+  await x.idle("Готово: биллинг");
+  await x.idle("Готово: биллинг");
+  assert.equal(x.calls.length, 2);
+  const data = JSON.parse(x.calls[1].prompt.split("\n").at(-1));
+  assert.equal(data.request, "Исправь биллинг");
+});
+test("a service turn keeps the arm until the human turn", async () => {
+  const x = setup();
+  await x.set({ ...review, auto: true });
+  x.rows.length = 0;
+  x.rows.push(
+    {
+      kind: "turn",
+      status: "completed",
+      children: [
+        {
+          kind: "conversation",
+          role: "user",
+          initiator: "user",
+          text: "Исправь биллинг",
+          messageSeq: 40,
+        },
+        {
+          kind: "conversation",
+          role: "assistant",
+          text: "Готово: биллинг",
+        },
+      ],
+    },
+    {
+      kind: "turn",
+      status: "completed",
+      children: [
+        {
+          kind: "conversation",
+          role: "user",
+          initiator: "system",
+          systemMessageKind: "child-completed",
+          text: "[bb system]\n\nисправь всё заново",
+          messageSeq: 41,
+        },
+        {
+          kind: "conversation",
+          role: "assistant",
+          text: "Применил замечания",
+        },
+      ],
+    },
+  );
+  await x.dispatch({ attempt: "start-turn" });
+  await x.idle("Применил замечания");
+  assert.equal(x.calls.length, 0);
+  await x.idle("Готово: биллинг");
+  assert.equal(x.calls.length, 1);
+  const data = JSON.parse(x.calls[0].prompt.split("\n").at(-1));
+  assert.equal(data.request, "Исправь биллинг");
+  assert.equal(data.answer, "Готово: биллинг");
+});
+test("two threads with the same message number each launch once", async () => {
+  const x = setup();
+  const choice = { ...review, auto: true };
+  await x.set(choice);
+  await x.handlers.set({ threadId: "t2", review: choice });
+  x.message.text = "Исправь авторизацию";
+  await x.dispatch({ attempt: "start-turn" });
+  const t2 = { ...x.thread, id: "t2" };
+  await x.handlers["message.dispatch"]({
+    thread: t2,
+    initiator: "user",
+    attempt: "start-turn",
+    requestedExecution: { providerId: "codex" },
+  });
+  await x.idle("Готово: авторизация");
+  await x.handlers["thread.idle"]({
+    thread: t2,
+    lastAssistantText: "Готово: авторизация",
+  });
+  assert.equal(x.calls.length, 2);
+  assert.equal(x.calls[0].parentThreadId, "t");
+  assert.equal(x.calls[1].parentThreadId, "t2");
+  assert.equal(x.saved.get("seq/t"), x.message.messageSeq);
+  assert.equal(x.saved.get("seq/t2"), x.message.messageSeq);
+});
+test("an unavailable model is not replaced, even for the same provider", async () => {
+  const x = setup();
+  x.thread.providerId = review.providerId;
+  await x.set({ ...review, model: "missing", auto: true });
+  await x.dispatch({
+    requestedExecution: { providerId: review.providerId, model: "main-model" },
+  });
+  await x.idle("Ответ");
+  assert.equal(x.calls.length, 0);
+  assert.match((await x.read()).status, /недоступна/);
+});
+test("automatic review waits for consent, and /review still runs", async () => {
+  const x = setup();
+  await x.set({ ...review, auto: false });
+  x.message.text = "Исправь авторизацию";
+  await x.dispatch();
+  await x.idle("Готово");
+  assert.equal(x.calls.length, 0);
+  assert.match((await x.read()).status, /Autoreview выключен/);
+  x.message.messageSeq++;
+  x.message.text = "/review Исправь авторизацию";
+  await x.dispatch();
+  await x.idle("Готово");
+  assert.equal(x.calls.length, 1);
+  assert.equal(x.calls[0].providerId, review.providerId);
+  assert.equal(x.calls[0].parentNotifications, "off");
 });
 test("Smart distinguishes the scope of work from mere keywords", () => {
   for (const [q, a, expected] of [
@@ -298,7 +557,7 @@ test("no daily quota, identical repeat skipped, explicit request bypasses", asyn
     await x.idle("Результат " + i);
   }
   assert.equal(x.calls.length, 5);
-  assert.ok(x.calls.every((c) => c.parentNotifications === "off"));
+  assert.ok(x.calls.every((c) => c.parentNotifications === "auto"));
   x.message.messageSeq++;
   await x.dispatch();
   await x.idle("Результат 4");
@@ -311,11 +570,7 @@ test("no daily quota, identical repeat skipped, explicit request bypasses", asyn
 });
 test("reports only the provider cumulative value and never assumes zero", async () => {
   const x = setup();
-  await x.set({
-    ...review,
-    mode: "custom",
-    custom: { ...smart, notify: true },
-  });
+  await x.set(review);
   await x.dispatch();
   await x.idle();
   assert.equal(x.calls[0].parentNotifications, "auto");
