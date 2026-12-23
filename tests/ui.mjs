@@ -19,6 +19,7 @@ for (const key of [
   "getComputedStyle",
 ])
   globalThis[key] = dom.window[key];
+dom.window.innerWidth = 500;
 const { loadPluginApp, renderSlot } = await import(
   "@get-bb/plugin-sdk/testing/app"
 );
@@ -346,7 +347,7 @@ test("Smart default, Custom edits, reset and save apply only in the selected dia
     });
     assert.equal(slot.queryByRole("button", { name: "Готово" }), null);
     assert.equal(slot.getAllByRole("button", { name: "Сохранить" }).length, 1);
-    fireEvent.click(slot.getByRole("button", { name: "‹ Модели" }));
+    fireEvent.click(slot.getByRole("button", { name: "Модели" }));
     assert.equal(writes.length, 0);
     assert.equal(slot.queryByLabelText("Изменение кода"), null);
     fireEvent.click(slot.getByRole("button", { name: "Custom" }));
@@ -442,7 +443,7 @@ function reviewMenu(text, state = {}) {
 }
 for (const [once, label] of [
   ["force", "Отправить с ревью"],
-  ["skip", "Без ревью →"],
+  ["skip", "Без ревью"],
 ]) {
   test("UI sends only this draft with override " + once, async () => {
     const slot = reviewMenu("Проверь функцию");
@@ -618,6 +619,29 @@ test("history panel rates a review, previews consent and confirms deletion", asy
     );
   } finally {
     slot.lifecycle.unmount();
+  }
+});
+
+test("history and the skip reason stay beside the model list on a wide window", async () => {
+  const previous = dom.window.innerWidth;
+  dom.window.innerWidth = 1100;
+  const slot = reviewMenu("", { status: "Пропуск · Нужен diff" });
+  try {
+    const reason = await slot.findByRole("button", { name: "Пропуск · причина" });
+    fireEvent.click(reason);
+    assert.equal(reason.getAttribute("aria-expanded"), "true");
+    assert.equal(slot.queryByText("Пропуск · Нужен diff"), null);
+    assert.ok(slot.getByRole("listbox", { name: "review model" }));
+    const history = slot.getByRole("button", { name: "История и статистика" });
+    fireEvent.click(history);
+    assert.equal(history.getAttribute("aria-expanded"), "true");
+    assert.equal(reason.getAttribute("aria-expanded"), "false");
+    assert.equal(slot.queryByRole("button", { name: "Обновить" }), null);
+    assert.equal(slot.queryByRole("button", { name: "Модели" }), null);
+    assert.ok(slot.getByRole("listbox", { name: "review model" }));
+  } finally {
+    slot.lifecycle.unmount();
+    dom.window.innerWidth = previous;
   }
 });
 

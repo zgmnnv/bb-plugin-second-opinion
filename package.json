@@ -1,24 +1,37 @@
 {
   "name": "bb-plugin-second-opinion",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
+  "description": "A second model reviews code and technical decisions in bb. Smart decides locally when that review is worth the cost.",
   "keywords": [
-    "bb-plugin"
+    "bb-plugin",
+    "code-review",
+    "technical-decisions"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zgmnnv/bb-plugin-second-opinion.git"
+  },
+  "homepage": "https://github.com/zgmnnv/bb-plugin-second-opinion#readme",
+  "bugs": {
+    "url": "https://github.com/zgmnnv/bb-plugin-second-opinion/issues"
+  },
   "engines": {
     "bb": ">=0.52",
     "bbPluginSdk": ">=0.6.255"
   },
   "bb": {
     "name": "Second Opinion",
-    "description": "Вторая модель проверяет код и технические решения. Smart выбирает задачи локально, Custom позволяет менять критерии.",
+    "description": "A second model reviews code and technical decisions. Smart decides locally when that review is worth the cost.",
     "branding": {
       "icon": "Zap"
     },
     "server": "./server.ts",
     "app": "./app.tsx"
   },
-  "bbMarketplace": {},
+  "bbMarketplace": {
+    "category": "code-and-reviews"
+  },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.4.2",
     "@radix-ui/react-slot": "^1.5.1",

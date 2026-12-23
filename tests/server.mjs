@@ -248,6 +248,11 @@ test("Smart distinguishes the scope of work from mere keywords", () => {
     decide("smart", "Посмотри", "Готово.", { files: 2, lines: 7 }).run,
     true,
   );
+  assert.equal(
+    decide("smart", "Поправь правило", "Обновил AGENTS.md.", { files: 1, lines: 4 })
+      .run,
+    true,
+  );
   assert.equal(decide("smart", "Спасибо", "Готово.").run, false);
 });
 test("Custom uses shared defaults, overrides criteria and rejects invalid bounds", () => {

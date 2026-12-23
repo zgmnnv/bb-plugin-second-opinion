@@ -7,6 +7,7 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  type ReactNode,
 } from "react";
 import {
   definePluginApp,
@@ -617,7 +618,7 @@ function Rules({
           min={min}
           max={max}
           step={1}
-          className="h-6 w-14 rounded-sm border border-input bg-background px-1 text-right tabular-nums focus-visible:ring-1 focus-visible:ring-ring"
+          className="h-7 w-14 rounded-sm border border-input bg-background px-1 text-right text-xs tabular-nums focus-visible:ring-1 focus-visible:ring-ring"
           value={value}
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => {
@@ -633,7 +634,7 @@ function Rules({
     );
   }
   return (
-    <div className="flex min-h-0 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-1 p-1">
         {["Задачи", "Сигналы", "Объём", "Условия"].map((label) => (
           <button
@@ -649,7 +650,7 @@ function Rules({
       </div>
       <div
         key={section}
-        className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-1"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-1"
       >
         <fieldset disabled={disabled} className="min-w-0">
           {section === "Задачи" || section === "Сигналы" ? (
@@ -676,6 +677,7 @@ function Rules({
                 <label key={k} className="flex min-h-7 items-center gap-2">
                   <input
                     type="checkbox"
+                    className="size-3.5 shrink-0"
                     checked={values[k]}
                     onChange={(e) =>
                       onChange({ ...values, [k]: e.target.checked })
@@ -697,7 +699,93 @@ function Rules({
   );
 }
 
-function LastRun({ state, close }: { state: State; close: () => void }) {
+function decisionLabel(state: State) {
+  const { last, status } = state;
+  if (!last && (!status || status === "Включено для следующих сообщений"))
+    return null;
+  const u = last?.usage;
+  const estimate = approximate(last?.estimate ?? null);
+  const fmt = (value: number) => value.toLocaleString("ru-RU");
+  if (status.startsWith("Пропуск")) return "Пропуск · причина";
+  if (!last) return "Решение о ревью";
+  return (
+    "Ревью · " +
+    (u
+      ? fmt(u.totalTokens) + " ток."
+      : estimate !== null
+        ? "≈ " + fmt(estimate) + " ток."
+        : last.phase)
+  );
+}
+
+const smallButton =
+  "inline-flex h-7 cursor-pointer items-center gap-1 rounded-sm px-2 text-xs font-medium hover:bg-state-hover aria-pressed:bg-state-active disabled:opacity-50";
+const iconButton =
+  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring";
+const menuRow =
+  "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 text-left text-xs hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-state-active";
+
+function PanelTitle({
+  side,
+  title,
+  onBack,
+  children,
+}: {
+  side: boolean;
+  title: string;
+  onBack: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-border p-1">
+      {side ? (
+        <span className="min-w-0 truncate pl-1.5 font-medium">{title}</span>
+      ) : (
+        <button type="button" className={smallButton} onClick={onBack}>
+          <Icon name="ChevronLeft" className="size-3.5 shrink-0" aria-hidden />
+          Модели
+        </button>
+      )}
+      {children}
+      {side && (
+        <Popover.Close
+          type="button"
+          aria-label="Закрыть"
+          title="Закрыть"
+          className={iconButton + (children ? "" : " ml-auto")}
+        >
+          <Icon name="X" className="size-3.5" aria-hidden />
+        </Popover.Close>
+      )}
+    </div>
+  );
+}
+
+function Disclosure({
+  title,
+  children,
+  className = "",
+}: {
+  title: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <details className={"group " + className}>
+      <summary className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-sm px-2 font-medium hover:bg-state-hover [&::-webkit-details-marker]:hidden">
+        <Icon
+          name="ChevronRight"
+          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
+          aria-hidden
+        />
+        <span className="min-w-0 truncate">{title}</span>
+      </summary>
+      <div className="px-2 pb-2">{children}</div>
+    </details>
+  );
+}
+
+function DecisionBody({ state, close }: { state: State; close: () => void }) {
   const nav = useBbNavigate();
   const { last, status } = state;
   const composer = useComposer();
@@ -707,29 +795,15 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
     status.startsWith("Запуск");
   const u = last?.usage;
   const estimate = approximate(last?.estimate ?? null);
-  if (!last && (!status || status === "Включено для следующих сообщений"))
-    return null;
   const fmt = (value: number) => value.toLocaleString("ru-RU");
   return (
-    <details className="border-t border-border px-2.5 py-1 text-muted-foreground">
-      <summary className="cursor-pointer py-1">
-        {status.startsWith("Пропуск")
-          ? "Пропуск · причина"
-          : last
-            ? "Ревью · " +
-              (u
-                ? fmt(u.totalTokens) + " ток."
-                : estimate !== null
-                  ? "≈ " + fmt(estimate) + " ток."
-                  : last.phase)
-            : "Решение о ревью"}
-      </summary>
-      {status && <p className="mb-1">{status}</p>}
+    <div className="space-y-1 px-2 py-1 text-muted-foreground">
+      {status && <p>{status}</p>}
       {last && (
         <>
           <button
             type="button"
-            className="my-1 text-foreground underline"
+            className={smallButton + " text-foreground"}
             onClick={() => {
               close();
               nav.toThread(last.id);
@@ -758,14 +832,14 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
             </p>
           )}
           {last.text && (
-            <p className="my-1 whitespace-pre-wrap break-words text-foreground">
+            <p className="whitespace-pre-wrap break-words text-foreground">
               {last.text}
             </p>
           )}
           {sameTurn && last.text && last.phase === "завершено" && (
             <button
               type="button"
-              className="rounded-sm px-1 py-1 text-foreground hover:bg-state-hover disabled:opacity-50"
+              className={smallButton + " text-foreground"}
               disabled={!composer.isEmpty || composer.isRunning}
               title="Подготовить черновик для main model. Отправьте его вручную."
               onClick={() => {
@@ -782,25 +856,23 @@ function LastRun({ state, close }: { state: State; close: () => void }) {
               Сопоставить выводы · в черновик
             </button>
           )}
-          <p className="py-1">
-            Только последний тред проверки. Расход main model сюда не входит.
-          </p>
+          <p>Только последний тред проверки. Расход main model сюда не входит.</p>
         </>
       )}
-    </details>
+    </div>
   );
 }
 
-const smallButton =
-  "cursor-pointer rounded-sm px-1.5 py-1 font-medium hover:bg-state-hover aria-pressed:bg-state-active disabled:opacity-50";
 function HistoryPanel({
   threadId,
-  back,
+  onBack,
   close,
+  side,
 }: {
   threadId: string;
-  back: () => void;
+  onBack: () => void;
   close: () => void;
+  side: boolean;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const nav = useBbNavigate();
@@ -885,24 +957,18 @@ function HistoryPanel({
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
   return (
-    <div
-      style={{ width: "min(335px, calc(100vw - 24px))" }}
-      className="min-h-0 max-w-full overflow-y-auto overscroll-contain text-xs"
-    >
-      <div className="sticky top-0 z-10 flex items-center justify-between bg-popover border-b border-border p-1">
-        <button type="button" className={smallButton} onClick={back}>
-          ‹ review model
-        </button>
-        <strong>История чата</strong>
+    <div className="flex min-h-0 flex-1 flex-col text-xs">
+      <PanelTitle side={side} title="История чата" onBack={onBack}>
         <button
           type="button"
-          className={smallButton}
+          className={smallButton + " ml-auto"}
           disabled={busy}
           onClick={() => act({ op: "read" })}
         >
           Обновить
         </button>
-      </div>
+      </PanelTitle>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {error && (
         <p role="alert" className="p-2 text-destructive">
           Не удалось обновить историю.
@@ -934,15 +1000,18 @@ function HistoryPanel({
               </p>
             )}
           </div>
-          <details className="border-t border-border px-3 py-2">
-            <summary className="cursor-pointer font-medium">
-              Данные и диагностика ·{" "}
-              {data.sharing ? "отправка вкл." : "отправка выкл."}
-            </summary>
-            <div className="mt-2 space-y-2">
-              <label className="flex items-center gap-2">
+          <Disclosure
+            className="border-t border-border"
+            title={
+              "Данные и диагностика · " +
+              (data.sharing ? "отправка вкл." : "отправка выкл.")
+            }
+          >
+            <div className="space-y-2">
+              <label className="flex h-7 items-center gap-2">
                 <input
                   type="checkbox"
+                  className="size-3.5 shrink-0"
                   checked={data.enabled}
                   onChange={(e) =>
                     e.target.checked
@@ -952,9 +1021,10 @@ function HistoryPanel({
                 />
                 Локальная история · 100 событий
               </label>
-              <label className="flex items-center gap-2">
+              <label className="flex h-7 items-center gap-2">
                 <input
                   type="checkbox"
+                  className="size-3.5 shrink-0"
                   disabled={!data.enabled}
                   checked={data.diagnostics}
                   onChange={(e) =>
@@ -976,14 +1046,15 @@ function HistoryPanel({
                   баллы, время, токены и оценки. Без текстов. Случайный ключ
                   связывает события чата. Срок хранения до 30 дней.
                 </p>
-                <details className="py-1">
-                  <summary className="cursor-pointer">
-                    {data.sharing ? "Состав отправки" : "Пример на данных чата"}
-                  </summary>
+                <Disclosure
+                  title={
+                    data.sharing ? "Состав отправки" : "Пример на данных чата"
+                  }
+                >
                   <pre className="whitespace-pre-wrap break-all text-xs">
                     {JSON.stringify(data.preview, null, 2)}
                   </pre>
-                </details>
+                </Disclosure>
                 {data.error && (
                   <p role="alert" className="text-destructive">
                     {data.deleting
@@ -1074,7 +1145,7 @@ function HistoryPanel({
                 </div>
               )}
             </div>
-          </details>
+          </Disclosure>
           {!data.rows.length && (
             <p className="border-t border-border p-3 text-muted-foreground">
               {data.enabled ? "Событий пока нет" : "История отключена"}
@@ -1116,7 +1187,7 @@ function HistoryPanel({
                 {row.child && (
                   <button
                     type="button"
-                    className="underline"
+                    className={smallButton}
                     onClick={() => {
                       close();
                       nav.toThread(row.child!);
@@ -1152,10 +1223,9 @@ function HistoryPanel({
                   </p>
                 )}
                 {row.trace && (
-                  <details>
-                    <summary className="cursor-pointer">Диагностика</summary>
+                  <Disclosure title="Диагностика">
                     <code className="break-all">{row.trace}</code>
-                  </details>
+                  </Disclosure>
                 )}
                 {row.outcome === "done" && (
                   <div
@@ -1198,6 +1268,7 @@ function HistoryPanel({
           </div>
         </fieldset>
       )}
+      </div>
     </div>
   );
 }
@@ -1222,10 +1293,22 @@ function Picker({
   const { threadId, rpc, state, draftKey } = useReview();
   const [modeOverride, setMode] = useState<Mode>();
   const [draft, setConfig] = useState<Criteria>();
-  const [history, setHistory] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const inline = editing && !wide;
-  useLayoutEffect(() => onInline?.(inline), [inline, onInline]);
+  const [panel, setPanel] = useState<"custom" | "history" | "decision" | null>(
+    null,
+  );
+  const [viewportWide, setViewportWide] = useState(false);
+  useLayoutEffect(() => {
+    const sync = () => setViewportWide(window.innerWidth >= 708);
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+  // The review-model button measures the window. The popup entry does not,
+  // so a wide window still opens the neighbor panel.
+  const side = wide || viewportWide;
+  const narrowPanel = panel !== null && !side;
+  const inlineCustom = panel === "custom" && !side;
+  useLayoutEffect(() => onInline?.(narrowPanel), [narrowPanel, onInline]);
   const mode = modeOverride ?? state?.review?.mode ?? "smart";
   const config = draft ?? state?.review?.custom ?? smart;
   const sdk = useSdk();
@@ -1300,7 +1383,7 @@ function Picker({
   useEffect(() => {
     setMode(undefined);
     setConfig(undefined);
-    setEditing(false);
+    setPanel(null);
     setChoice(undefined);
   }, [threadId, draftKey]);
   const groups = Array.from(
@@ -1317,7 +1400,7 @@ function Picker({
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest" });
-  }, [active, inline]);
+  }, [active, inlineCustom]);
   const ready = !threadId || !!state;
   useEffect(() => {
     if (!ready || focused.current || !list.current || !models) return;
@@ -1378,14 +1461,37 @@ function Picker({
   }
   if (state?.child)
     return <p className="p-3 text-sm">Ревью доступно в основном диалоге.</p>;
-  if (history && threadId)
+  const frame = {
+    width: "min(336px, calc(100vw - 24px))",
+    maxWidth: "100%",
+    maxHeight: dismiss
+      ? undefined
+      : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
+  };
+  if (!side && panel === "history" && threadId)
     return (
-      <HistoryPanel
-        key={threadId}
-        threadId={threadId}
-        close={close}
-        back={() => setHistory(false)}
-      />
+      <div style={frame} className="flex min-h-0 flex-col text-xs">
+        <HistoryPanel
+          key={threadId}
+          threadId={threadId}
+          close={close}
+          side={false}
+          onBack={() => setPanel(null)}
+        />
+      </div>
+    );
+  if (!side && panel === "decision" && state && decisionLabel(state))
+    return (
+      <div style={frame} className="flex min-h-0 flex-col text-xs">
+        <PanelTitle
+          side={false}
+          title={decisionLabel(state) ?? ""}
+          onBack={() => setPanel(null)}
+        />
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <DecisionBody state={state} close={close} />
+        </div>
+      </div>
     );
   const invalidLevel =
     !!selected?.reasoningLevel &&
@@ -1463,9 +1569,9 @@ function Picker({
           setError("");
           if (!checked)
             setChoice({ providerId: item.providerId, model: item.model });
-          setEditing(false);
+          setPanel(null);
         }}
-        className="relative flex w-full cursor-default select-none items-center justify-between gap-1 rounded-sm px-2 py-[0.3125rem] aria-selected:bg-state-active text-left text-xs outline-none transition-colors hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground active:bg-state-active disabled:opacity-50 max-md:pointer-coarse:py-2"
+        className="relative flex h-7 w-full cursor-default select-none items-center justify-between gap-1 rounded-sm px-2 aria-selected:bg-state-active text-left text-xs outline-none transition-colors hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground active:bg-state-active disabled:opacity-50 max-md:pointer-coarse:h-9"
       >
         <span className="truncate">{item.label}</span>
         {checked && (
@@ -1476,50 +1582,32 @@ function Picker({
   }
   const changed = !unchanged;
   const segment =
-    "inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-sm h-7 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground disabled:opacity-50";
+    "inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground disabled:opacity-50";
   const rules = (
-    <>
-      <div className="flex shrink-0 items-center gap-1 border-b border-border p-1">
-        {inline ? (
-          <button
-            type="button"
-            className={smallButton}
-            onClick={() => setEditing(false)}
-          >
-            ‹ Модели
-          </button>
-        ) : (
-          <span className="pl-1.5 font-medium">Настройки Custom</span>
-        )}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PanelTitle
+        side={!inlineCustom}
+        title="Настройки Custom"
+        onBack={() => setPanel(null)}
+      >
         <button
           type="button"
           disabled={saving}
           onClick={() => setConfig({ ...smart })}
-          className="ml-auto rounded-sm px-1 py-1 text-muted-foreground hover:bg-state-hover"
+          className={smallButton + " ml-auto text-muted-foreground"}
         >
           Сбросить к Smart
         </button>
-        {!inline && (
-          <Popover.Close
-            type="button"
-            aria-label="Закрыть настройки"
-            title="Закрыть настройки"
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Icon name="X" className="size-3.5" aria-hidden />
-          </Popover.Close>
-        )}
-      </div>
+      </PanelTitle>
       <Rules values={config} onChange={setConfig} disabled={saving} />
-    </>
+    </div>
   );
   const level = model?.levels.find((l) => l.id === model.defaultLevel);
   return (
     <Popover.Root
-      open={editing && !inline}
+      open={panel !== null && wide}
       onOpenChange={(show) => {
-        if (show) setMode("custom");
-        setEditing(show);
+        if (!show) setPanel(null);
       }}
     >
       <Popover.Anchor asChild>
@@ -1528,7 +1616,7 @@ function Picker({
             width: "min(336px, calc(100vw - 24px))",
             maxWidth: "100%",
             minHeight:
-              wide && editing
+              side && panel
                 ? "min(267px, calc(var(--radix-popover-content-available-height, 100dvh) - 2px))"
                 : undefined,
             maxHeight: dismiss
@@ -1537,7 +1625,7 @@ function Picker({
           }}
           className="flex min-h-0 flex-col text-xs"
         >
-          {inline ? (
+          {inlineCustom ? (
             rules
           ) : (
             <>
@@ -1559,7 +1647,7 @@ function Picker({
                       className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-xs font-medium text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring aria-selected:bg-state-active aria-selected:text-foreground max-md:pointer-coarse:h-9"
                       onClick={() => {
                         setTab(p.providerId);
-                        setEditing(false);
+                        setPanel(null);
                         setError("");
                       }}
                       disabled={saving}
@@ -1609,60 +1697,90 @@ function Picker({
                 >
                   {visible?.map(option)}
                 </div>
-                {selected &&
-                  threadId &&
-                  !changed &&
-                  !c.isEmpty &&
-                  !c.isRunning && (
-                    <div
-                      className="mt-1 flex items-center gap-1 border-t border-border pt-1"
-                      role="group"
-                      aria-label="Отправить это сообщение"
-                    >
-                      {(["force", "skip"] as const).map((once) => (
-                        <button
-                          key={once}
-                          type="button"
-                          disabled={blocked || c.isSubmittingBlocked}
-                          className="flex-1 rounded-sm py-1 text-foreground hover:bg-state-hover disabled:opacity-50"
-                          title="Отправить только этот запрос. Настройки чата сохранятся."
-                          onClick={async () => {
-                            setSaving(true);
-                            try {
-                              await c.submit({ experimental_data: { once } });
-                              close();
-                            } catch {
-                              setError("Проверьте, отправлено ли сообщение.");
-                            } finally {
-                              setSaving(false);
-                            }
-                          }}
-                        >
-                          {once === "force"
-                            ? "Отправить с ревью"
-                            : "Без ревью →"}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                {state && threadId && <LastRun state={state} close={close} />}
-                {threadId && !changed && (
-                  <button
-                    type="button"
-                    className="flex w-full items-center justify-between border-t border-border px-2.5 py-2 text-left hover:bg-state-hover"
-                    onClick={() => setHistory(true)}
-                  >
-                    {state?.last?.phase === "завершено"
-                      ? "История и оценка ревью"
-                      : "История и статистика"}
-                    <Icon
-                      name="ChevronRight"
-                      className="size-3.5"
-                      aria-hidden
-                    />
-                  </button>
-                )}
               </div>
+              {(threadId && !changed) ||
+              (state && threadId && decisionLabel(state)) ? (
+                <div className="flex shrink-0 flex-col gap-1 border-t border-border p-1">
+                  {selected &&
+                    threadId &&
+                    !changed &&
+                    !c.isEmpty &&
+                    !c.isRunning && (
+                      <div
+                        className="flex items-center gap-1"
+                        role="group"
+                        aria-label="Отправить это сообщение"
+                      >
+                        {(["force", "skip"] as const).map((once) => (
+                          <button
+                            key={once}
+                            type="button"
+                            disabled={blocked || c.isSubmittingBlocked}
+                            className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-xs font-medium text-foreground hover:bg-state-hover disabled:opacity-50"
+                            title="Отправить только этот запрос. Настройки чата сохранятся."
+                            onClick={async () => {
+                              setSaving(true);
+                              try {
+                                await c.submit({ experimental_data: { once } });
+                                close();
+                              } catch {
+                                setError("Проверьте, отправлено ли сообщение.");
+                              } finally {
+                                setSaving(false);
+                              }
+                            }}
+                          >
+                            {once === "force" ? "Отправить с ревью" : "Без ревью"}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  {state && threadId && decisionLabel(state) && (
+                    <button
+                      type="button"
+                      className={menuRow}
+                      aria-expanded={panel === "decision"}
+                      onClick={() =>
+                        setPanel((current) =>
+                          current === "decision" ? null : "decision",
+                        )
+                      }
+                    >
+                      <span className="min-w-0 truncate">
+                        {decisionLabel(state)}
+                      </span>
+                      <Icon
+                        name="ChevronRight"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                    </button>
+                  )}
+                  {threadId && !changed && (
+                    <button
+                      type="button"
+                      className={menuRow}
+                      aria-expanded={panel === "history"}
+                      onClick={() =>
+                        setPanel((current) =>
+                          current === "history" ? null : "history",
+                        )
+                      }
+                    >
+                      <span className="min-w-0 truncate">
+                        {state?.last?.phase === "завершено"
+                          ? "История и оценка ревью"
+                          : "История и статистика"}
+                      </span>
+                      <Icon
+                        name="ChevronRight"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                    </button>
+                  )}
+                </div>
+              ) : null}
               <div
                 className="flex shrink-0 items-center gap-1 border-t border-border p-1"
                 role="group"
@@ -1676,10 +1794,10 @@ function Picker({
                   onClick={() => {
                     setChoice(null);
                     setError("");
-                    setEditing(false);
+                    setPanel(null);
                   }}
                 >
-                  <Icon name="EyeOff" className="size-3.5" aria-hidden /> Выкл.
+                  <Icon name="EyeOff" className="size-3.5 shrink-0" aria-hidden /> Выкл.
                 </button>
                 <button
                   type="button"
@@ -1689,21 +1807,32 @@ function Picker({
                   title="Проверять важные задачи автоматически"
                   onClick={() => {
                     setMode("smart");
-                    setEditing(false);
+                    setPanel(null);
                   }}
                 >
                   Smart
                 </button>
-                <Popover.Trigger
+                <button
                   type="button"
                   aria-pressed={!!selected && mode === "custom"}
+                  aria-expanded={panel === "custom"}
                   disabled={!selected || saving}
                   className={segment}
                   title="Изменить критерии ревью"
+                  onClick={() => {
+                    setMode("custom");
+                    setPanel((current) =>
+                      current === "custom" ? null : "custom",
+                    );
+                  }}
                 >
-                  Custom{" "}
-                  <Icon name="ChevronRight" className="size-3.5" aria-hidden />
-                </Popover.Trigger>
+                  Custom
+                  <Icon
+                    name="ChevronRight"
+                    className="size-3.5 shrink-0"
+                    aria-hidden
+                  />
+                </button>
               </div>
             </>
           )}
@@ -1732,7 +1861,7 @@ function Picker({
                     <span>Глубина</span>
                     <select
                       aria-label="Уровень рассуждения"
-                      className="h-7 min-w-0 cursor-pointer rounded-sm bg-popover px-1 text-xs font-medium text-foreground hover:bg-state-hover"
+                      className="h-7 min-w-0 cursor-pointer rounded-sm bg-transparent px-1 text-xs font-medium text-foreground hover:bg-state-hover"
                       value={selected.reasoningLevel ?? ""}
                       title={
                         model.levels.find(
@@ -1795,10 +1924,16 @@ function Picker({
           ) : null}
         </div>
       </Popover.Anchor>
-      {editing && !inline && (
+      {panel && side && (
         <Popover.Portal>
           <Popover.Content
-            aria-label="Критерии Custom"
+            aria-label={
+              panel === "history"
+                ? "История чата"
+                : panel === "decision"
+                  ? "Решение о ревью"
+                  : "Критерии Custom"
+            }
             data-bb-plugin="second-opinion"
             data-bb-plugin-root=""
             data-bb-portaled-overlay=""
@@ -1815,7 +1950,28 @@ function Picker({
             }}
             onKeyDown={(e) => e.stopPropagation()}
           >
-            {rules}
+            {panel === "custom" && rules}
+            {panel === "history" && threadId && (
+              <HistoryPanel
+                key={threadId}
+                threadId={threadId}
+                close={close}
+                side
+                onBack={() => setPanel(null)}
+              />
+            )}
+            {panel === "decision" && state && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <PanelTitle
+                  side
+                  title={decisionLabel(state) ?? "Решение о ревью"}
+                  onBack={() => setPanel(null)}
+                />
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                  <DecisionBody state={state} close={close} />
+                </div>
+              </div>
+            )}
           </Popover.Content>
         </Popover.Portal>
       )}

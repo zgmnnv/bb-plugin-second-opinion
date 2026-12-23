@@ -214,19 +214,25 @@ export function decide(
   )
     points.push([rules.uncertain, weights.uncertain]);
   const score = points.reduce((sum, [n]) => sum + n, 0);
+  const fileChange = edits > 0;
   const reason =
-    points
-      .filter(([n]) => n > 0)
-      .map(([n, label]) => label + " +" + n)
+    [
+      points
+        .filter(([n]) => n > 0)
+        .map(([n, label]) => label + " +" + n)
+        .join(", "),
+      fileChange ? "Изменение файла" : "",
+    ]
+      .filter(Boolean)
       .join(", ") || (cosmetic ? "оформление" : "нет существенных признаков");
   return {
     score,
     category: design
       ? ("design" as const)
-      : code
+      : code || fileChange
         ? ("code" as const)
         : ("other" as const),
-    run: score >= rules.threshold,
+    run: score >= rules.threshold || fileChange,
     smart: true,
     context: previous,
     reason:
@@ -265,11 +271,10 @@ function evidenceFor(rows: Rows, seq: number): Evidence & { changes: string } {
       if (row.workKind === "file-change" && row.status === "completed") {
         const c = row.change;
         hash.update(JSON.stringify([c.path, c.diff, c.diffStats]));
-        if (!/\.(md|txt|png|jpe?g|css|svg|lock)$/i.test(c.path))
-          files.set(
-            c.path,
-            (c.diffStats?.added ?? 0) + (c.diffStats?.removed ?? 0),
-          );
+        files.set(
+          c.path,
+          (c.diffStats?.added ?? 0) + (c.diffStats?.removed ?? 0),
+        );
       }
       if (
         row.workKind === "command" &&

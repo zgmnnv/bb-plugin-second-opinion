@@ -1,7 +1,19 @@
-# Second Opinion
+A second model checks the answer before you rely on it. Smart decides on your machine whether that check is worth a model call, so ordinary chat does not spend a review.
 
-В меню **review model** выберите вторую модель для этого чата. Модель и глубину рассуждения можно сохранить ещё до ввода текста. Отправьте первый запрос через Enter или основную кнопку отправки. Smart локально оценивает задачу, ответ и события bb. Для кода, ревью PR, исследования и выбора технического решения предусмотрены разные проверки. В Custom можно менять веса и порог. Для отдельного сообщения есть отправка с ревью или без него.
+## What you get
 
-По умолчанию ревью выключено. Для запуска нужны разные провайдеры. Проверяющий получает ограниченный контекст в дочернем диалоге и доступ к той же рабочей папке. Режим accept-edits допускает запись. Возможны расходы API. В меню доступны причина решения, результат последней проверки и расход токенов, если его сообщает провайдер.
+- A review from a different provider after the main answer is finished.
+- Local Smart scoring for code, pull requests, research, and technical choices. One file change recorded in the thread is enough, including Markdown skills and rules.
+- Custom weights and a threshold.
+- `/review` or `/ревью` at the start or the end of a message, and the same one-off choice from the review-model menu.
+- A task title on the review, local history, a token estimate, and statistics that stay off until you allow them.
 
-В истории чата доступны оценки, токены, время и причины пропусков. Знак ≈ означает локальную оценку по видимому тексту. Журнал содержит до 100 событий. Расширенная диагностика и передача статистики изначально отключены. Передачу можно разрешить отдельно для каждого чата и отозвать вместе с запросом на удаление серверной копии.
+## How a review starts
+
+Review is off until you pick a model. Smart starts at 3 points. Pull-request review, research, risky changes, and a failed check weigh more than a short task. Cosmetic wording with no recorded file does not start a review. Edits made outside the bb thread are not visible.
+
+The reviewer receives a clipped task and answer, or a diff, excerpts, or the original constraints when that is the job. It is asked for every finding, each with a basis, a consequence, and a way to check. The child thread can write because it uses accept-edits in the same folder. By default the main model is not called again.
+
+Requires bb 0.52 or newer and two providers. A review can incur provider charges. The local decision does not.
+
+Version 0.5.0. The interface is in Russian. English and Russian guides: README.md and README.ru.md.
