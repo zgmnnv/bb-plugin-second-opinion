@@ -16,4 +16,4 @@ The reviewer receives a clipped task and answer, or a diff, excerpts, or the ori
 
 Requires bb 0.52 or newer. The reviewer can be another model of the same provider. A review can incur provider charges. The local decision does not.
 
-Version 0.5.1. The interface is in Russian. English and Russian guides: README.md and README.ru.md.
+Version 0.5.2. The interface is in Russian. English and Russian guides: README.md and README.ru.md.

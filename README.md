@@ -1,18 +1,18 @@
 # Second Opinion
 
-**Version 0.5.1** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
+**Version 0.5.2** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
 
 A second model checks the answer before you rely on it. Smart decides on your machine whether that check is worth a model call, so ordinary chat does not spend a review.
 
 The interface of the plugin is in Russian. This page is the English guide. The same guide in Russian is [README.ru.md](README.ru.md). The catalog shows one short English sentence, because bb stores `bb.description` as a single string. The Russian sentence is in the Russian guide.
 
-## Version 0.5.1
+## Version 0.5.2
 
-The reviewer can be a model of the same provider. Autoreview, to the right of that model, returns the result to the original thread once. A service turn does not start a second review and does not drop a request that was already accepted. When one turn contains both, the review uses the human request.
+On a phone the review menu is a bottom sheet. The button reads «Ревью · {model}». While the sheet is open the keyboard hides, and it returns when the sheet closes. Depth is one row of pills. History, the last decision, and the modes sit behind «Режимы». A downward pull closes the sheet.
 
-Reviews are named after the task. `/review` and `/ревью` work at the start or the end of a message. History and the skip reason open beside the model list. The reviewer returns every finding. Any file change that bb recorded in the thread starts a review, including Markdown skills and rules.
+«Отправить с ревью» and «Без ревью» are gone. A normal send follows Autoreview. A one-off review is still `/review` or `/ревью` at the start or the end of a message.
 
-This version is published as tag `v0.5.1`. The bb catalog reads it from that tag. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
+This version is published as tag `v0.5.2`. The bb catalog reads it from that tag. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
 ## What you get
 
@@ -20,7 +20,7 @@ This version is published as tag `v0.5.1`. The bb catalog reads it from that tag
 - Smart scoring on your machine for code, pull requests, research, and technical choices.
 - A review as soon as bb records one changed file, including `.md`, styles, and images.
 - Custom weights and a threshold when you want a different bar.
-- `/review` or `/ревью` at either end of a message for one forced review. «Отправить с ревью» and «Без ревью» do the same for the current draft.
+- `/review` or `/ревью` at either end of a message for one forced review. A normal send follows Autoreview.
 - A task title on the review thread, local history, a token estimate, and optional statistics that stay off until you allow them.
 
 Requires bb 0.52 or newer. The reviewer needs `accept-edits` and can be another model of the same provider. Provider charges apply to a review. The local decision itself does not call a model.
@@ -37,13 +37,13 @@ bb plugin install .
 
 ## Start
 
-Review is off until you choose a model. Open **review model** next to the main model, or through «+» on a narrow bar. Pick a provider, a model, and a mode, then press «Сохранить». Autoreview sits to the right of that model. A check mark shows while it is on. Until it is on, a review starts only from `/review`, `/ревью`, or «Отправить с ревью». A saved choice with no such field still reviews on its own. You can do this before typing. The button then shows the provider icon and the model name. Close the menu without saving to keep the previous choice. Saving does not send a message. «Выкл.» and «Отключить» stop new reviews. A review that already started keeps running.
+Review is off until you choose a model. Open **review model** next to the main model, or through «+» on a narrow bar. Pick a provider, a model, and a mode, then press «Сохранить». Autoreview sits to the right of that model. A check mark shows while it is on. Until it is on, a review starts only from `/review` or `/ревью`. A saved choice with no such field still reviews on its own. You can do this before typing. The button then shows the provider icon and the model name. Close the menu without saving to keep the previous choice. Saving does not send a message. «Выкл.» and «Отключить» stop new reviews. A review that already started keeps running.
 
 In a new chat the choice stays in the window for that project and draft. After a reload, choose it again before the first send. Send the first request with Enter or the main send button. The plugin attaches the choice to that request, and bb stores it for the created thread. The choice stays if the main provider is the review provider. For a scheduled or other special first send, set the review after the thread exists.
 
 «Глубина» lists the reasoning levels bb reports for the selected model. «Авто» leaves the level to the provider. Changing the model clears the depth. If a level you picked is no longer available, the plugin shows a skip reason and does not start a different configuration. Depth can change cost and time.
 
-When a free chat already has a reviewer and you have typed a message, open **review model**. «Отправить с ревью» and «Без ревью» send only that request with a one-off choice. A normal send follows the chat rules. `/review` and `/ревью` count only at the start or at the end of the message. `+ревью`, `-ревью`, and phrases such as «без ревью» do not change the decision.
+A normal send follows the chat rules: with Autoreview on, a review starts by itself, and with it off, it does not. A one-off review is `/review` or `/ревью` at the start or at the end of the message. `+ревью`, `-ревью`, and phrases such as «без ревью» do not change the decision.
 
 ## Smart
 

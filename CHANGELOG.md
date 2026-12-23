@@ -2,9 +2,18 @@
 
 [По-русски](CHANGELOG.ru.md)
 
-**0.5.1** is the current release, tag `v0.5.1`.
+**0.5.2** is the current release, tag `v0.5.2`.
 
 The plugin version in bb is the `version` field in `package.json`. The catalog description is one English sentence. The same version is described in English here and in Russian in [CHANGELOG.ru.md](CHANGELOG.ru.md).
+
+## [0.5.2] — 2026-12-24
+
+### Changed
+
+- On a phone the review menu is a bottom sheet in the visual viewport, full width, rounded on top, with a peek of the thread above it. The button matches bb's model button: a provider icon, «Ревью · {model}» (or «Ревью» when off), and a chevron. Autoreview is the checkbox in the sheet's top row.
+- The sheet body is the model list. Depth is one horizontal row of pills. History, the last decision, and Выкл/Smart/Custom sit behind «Режимы». A downward pull closes the sheet. On a phone these pages stay inside the sheet, including when the window is wider than 708px.
+- While the sheet is open, focus stays on the review button inside the composer, so the keyboard hides and the one-line field stays mounted. Closing the sheet returns the caret. Number criteria on a phone are steppers.
+- «Отправить с ревью» and «Без ревью» are gone. A normal send follows Autoreview. A one-off review is `/review` or `/ревью` at the start or the end of a message.
 
 ## [0.5.1] — 2026-12-23
 

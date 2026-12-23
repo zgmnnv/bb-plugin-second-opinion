@@ -261,9 +261,39 @@ function useReview() {
   };
 }
 
+// A phone-width bb, or a coarse pointer in a tablet-width window.
+// jsdom's matchMedia does not follow innerWidth, so tests stay on the desktop path.
+function usePhone() {
+  const read = () => {
+    const narrow = window.matchMedia?.("(max-width: 767px)").matches ?? false;
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    const mid = window.matchMedia?.("(max-width: 1024px)").matches ?? false;
+    return narrow || (coarse && mid);
+  };
+  const [phone, setPhone] = useState(read);
+  useEffect(() => {
+    const sync = () => setPhone(read());
+    const lists = [
+      "(max-width: 767px)",
+      "(pointer: coarse)",
+      "(max-width: 1024px)",
+    ]
+      .map((query) => window.matchMedia?.(query))
+      .filter((list) => !!list);
+    for (const list of lists) list.addEventListener?.("change", sync);
+    sync();
+    return () => {
+      for (const list of lists) list.removeEventListener?.("change", sync);
+    };
+  }, []);
+  return phone;
+}
+
 // bb 0.52 puts plugin actions in the trailing group. Keep the SDK slot
 // for its composer context and portal only our own button into this row.
-function useModelPosition() {
+// The slot is a real box: display:contents is not hit-tested on mobile WebKit,
+// so a tap landed on the composer and was cancelled.
+function useModelPosition(phone: boolean) {
   const origin = useRef<HTMLSpanElement>(null);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -271,8 +301,21 @@ function useModelPosition() {
     if (!row) return;
     const slot = document.createElement("span");
     slot.dataset.bbPlugin = "second-opinion";
-    slot.style.cssText = "display:contents";
     const sync = () => {
+      // On a phone the expanded row is hidden until the composer grows, and
+      // the visible cluster is only the mic and send. Park a real button there.
+      const cluster = phone
+        ? row.querySelector<HTMLElement>(
+            "[data-promptbox-standard-actions]:not([data-promptbox-expanded-only])",
+          )
+        : null;
+      if (cluster) {
+        slot.style.cssText =
+          "display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;max-width:100%;touch-action:manipulation";
+        if (cluster.firstElementChild !== slot) cluster.prepend(slot);
+        setTarget(slot);
+        return;
+      }
       const group = row.querySelector<HTMLElement>(
         "[data-promptbox-expanded-only][data-promptbox-standard-actions]",
       );
@@ -302,18 +345,30 @@ function useModelPosition() {
         )
       )
         anchor = anchor.parentElement;
-      if (anchor && anchor.nextElementSibling !== slot) anchor.after(slot);
+      // A phone with no separate cluster still needs its own row. The shared
+      // action group shrinks and paints our controls under Send.
+      slot.style.cssText = phone
+        ? "display:flex;align-items:center;flex:1 0 100%;min-width:0;touch-action:manipulation"
+        : "display:inline-flex;align-items:center;min-width:0;max-width:100%;flex:0 1 auto;touch-action:manipulation";
+      if (phone) {
+        if (slot.parentElement !== row) row.append(slot);
+      } else if (anchor && anchor.nextElementSibling !== slot) anchor.after(slot);
       else if (!anchor && slot.parentElement !== group) group.append(slot);
       setTarget(slot);
     };
     sync();
     const observer = new MutationObserver(sync);
     observer.observe(row, { childList: true, subtree: true });
+    const queries = ["(max-width: 767px)", "(pointer: coarse)", "(max-width: 1024px)"]
+      .map((query) => window.matchMedia?.(query))
+      .filter((list) => !!list);
+    for (const list of queries) list.addEventListener?.("change", sync);
     return () => {
       observer.disconnect();
+      for (const list of queries) list.removeEventListener?.("change", sync);
       slot.remove();
     };
-  }, []);
+  }, [phone]);
   return { target, origin };
 }
 
@@ -402,8 +457,38 @@ function Trigger() {
     };
   }, [sdk, providerId, modelId, label, env, projectId]);
   const [open, setOpen] = useState(false);
-  const { origin, target } = useModelPosition();
+  const phone = usePhone();
+  const { origin, target } = useModelPosition(phone);
   const button = useRef<HTMLButtonElement>(null);
+  // True only while the phone sheet should keep the keyboard down. Close
+  // clears it immediately, so a blur scheduled earlier cannot focus the
+  // trigger again after the caret is restored.
+  const sheetLive = useRef(false);
+  sheetLive.current = phone && open;
+  function holdComposer() {
+    if (!sheetLive.current) return;
+    const node = button.current;
+    if (!node) {
+      composer.focus();
+      return;
+    }
+    if (document.activeElement !== node) node.focus({ preventScroll: true });
+  }
+  function openSheet() {
+    sheetLive.current = true;
+    setOpen(true);
+    // Inside the tap, so iOS accepts the focus move and hides the keyboard.
+    // The trigger is portaled into the composer, so bb does not collapse it.
+    button.current?.focus({ preventScroll: true });
+  }
+  function releaseSheet() {
+    sheetLive.current = false;
+    setOpen(false);
+    requestAnimationFrame(() => {
+      if (sheetLive.current) return;
+      composer.focus();
+    });
+  }
   const [inline, setInline] = useState(false);
   const [layout, setLayout] = useState({
     above: false,
@@ -432,11 +517,12 @@ function Trigger() {
       });
     }
     measure();
-    const observer = new ResizeObserver(measure);
-    if (field) observer.observe(field);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (field) observer?.observe(field);
     window.addEventListener("resize", measure);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
   }, [open, inline]);
@@ -446,6 +532,11 @@ function Trigger() {
       setPreview(undefined);
     }
   }, [open]);
+  useLayoutEffect(() => {
+    if (!phone || !open) return;
+    const node = button.current;
+    if (node && document.activeElement !== node) node.focus({ preventScroll: true });
+  }, [phone, open]);
   useEffect(() => {
     if (!threadId || !state) return;
     decisions.set(threadId, state);
@@ -459,7 +550,7 @@ function Trigger() {
   }, [threadId, state]);
   useEffect(() => {
     if (!target || state?.child) return;
-    openMenus.set(composer, () => setOpen(true));
+    openMenus.set(composer, openSheet);
     return () => {
       openMenus.delete(composer);
     };
@@ -496,42 +587,94 @@ function Trigger() {
             ? " · " + state.status
             : "")
       : "");
-  const control = (
+  const face = (
+    <>
+      {selected ? (
+        <ProviderIcon
+          providerKind="agent"
+          provider={
+            providers.find((p) => p.id === selected.providerId) ?? {
+              id: selected.providerId,
+              logoUrl: pending ? preview?.logoUrl : undefined,
+            }
+          }
+          className="size-4 shrink-0"
+          aria-hidden
+        />
+      ) : (
+        <Icon
+          name="CircleCheck"
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
+      )}
+      <span className={"min-w-0 truncate " + (phone ? "max-w-[7.5rem]" : "")}>
+        {phone
+          ? selected
+            ? "Ревью · " + value
+            : "Ревью"
+          : selected
+            ? value
+            : "review model"}
+      </span>
+      <Icon
+        name="ChevronDown"
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    </>
+  );
+  // Same chrome as bb's model button: icon, name, chevron, h-8, no border.
+  const triggerClass =
+    "inline-flex h-8 w-fit min-w-0 cursor-pointer items-center justify-start gap-1 whitespace-nowrap rounded-md border-none bg-transparent px-1 text-xs font-medium leading-tight shadow-none transition-colors duration-150 hover:bg-state-hover hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-state-active data-[state=open]:text-foreground " +
+    (phone ? "max-w-full touch-manipulation" : "max-w-44");
+  const picker = (
+    <Picker
+      dismiss={() => {
+        if (phone) releaseSheet();
+        else setOpen(false);
+      }}
+      sheet={phone}
+      wide={layout.wide}
+      onInline={setInline}
+      onPreview={setPreview}
+      onSaved={(model, next) => {
+        if (model) setCatalog(model);
+        if (threadId && next) setData({ id: threadId, state: next });
+      }}
+    />
+  );
+  const control = phone ? (
+    <button
+      ref={button}
+      type="button"
+      aria-label={title}
+      title={title}
+      aria-expanded={open}
+      className={triggerClass}
+      // A tap focuses before click. Keep that focus off the button until the
+      // sheet is opening, then move it here so the keyboard hides.
+      onMouseDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClick={() => {
+        if (open) releaseSheet();
+        else openSheet();
+      }}
+    >
+      {face}
+    </button>
+  ) : (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         ref={button}
         type="button"
         aria-label={title}
         title={title}
-        className="inline-flex h-8 w-fit min-w-0 max-w-44 cursor-pointer items-center justify-start gap-1 whitespace-nowrap rounded-md border-none bg-transparent px-1 text-xs font-medium leading-tight shadow-none transition-colors duration-150 hover:bg-state-hover hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-state-active data-[state=open]:text-foreground"
+        className={triggerClass}
       >
-        {selected ? (
-          <ProviderIcon
-            providerKind="agent"
-            provider={
-              providers.find((p) => p.id === selected.providerId) ?? {
-                id: selected.providerId,
-                logoUrl: pending ? preview?.logoUrl : undefined,
-              }
-            }
-            className="size-4 shrink-0"
-            aria-hidden
-          />
-        ) : (
-          <Icon
-            name="CircleCheck"
-            className="size-4 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-        )}
-        <span className="min-w-0 truncate">
-          {selected ? value : "review model"}
-        </span>
-        <Icon
-          name="ChevronDown"
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
+        {face}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -565,16 +708,7 @@ function Trigger() {
           }}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <Picker
-            dismiss={() => setOpen(false)}
-            wide={layout.wide}
-            onInline={setInline}
-            onPreview={setPreview}
-            onSaved={(model, next) => {
-              if (model) setCatalog(model);
-              if (threadId && next) setData({ id: threadId, state: next });
-            }}
-          />
+          {picker}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -609,7 +743,8 @@ function Trigger() {
       title="Autoreview"
       disabled={!saved || autoSaving}
       className={
-        "inline-flex h-8 cursor-pointer items-center gap-1 px-1 text-xs disabled:opacity-50 " +
+        "inline-flex h-8 cursor-pointer items-center gap-1 px-1 text-xs touch-manipulation disabled:opacity-50 " +
+        (phone ? "min-h-11 px-2 " : "") +
         (agreed ? "text-foreground" : "text-muted-foreground")
       }
       onClick={() => void toggle(!agreed)}
@@ -638,11 +773,293 @@ function Trigger() {
         createPortal(
           <>
             {control}
-            {consent}
+            {phone ? null : consent}
           </>,
           target,
         )}
+      {phone && open && !state?.child && (
+        <PhoneSheet onClose={releaseSheet} restoreFocus={holdComposer}>
+          <div
+            data-sheet-grab=""
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1"
+          >
+            <span className="min-w-0 truncate text-xs font-medium">
+              Модель ревью
+            </span>
+            {consent}
+          </div>
+          {picker}
+        </PhoneSheet>
+      )}
     </>
+  );
+}
+
+function visibleFrame() {
+  const view = window.visualViewport;
+  return {
+    top: view?.offsetTop ?? 0,
+    left: view?.offsetLeft ?? 0,
+    width: view?.width ?? window.innerWidth,
+    height: view?.height ?? window.innerHeight,
+  };
+}
+
+// A bottom sheet in the visual viewport. Anchoring it above the composer
+// button pushes the window up and leaves the keyboard covering the footer.
+function placeSheet(frameHeight: number) {
+  const peek = Math.max(28, Math.round(frameHeight * 0.1));
+  return { height: Math.max(240, frameHeight - peek) };
+}
+
+function PhoneSheet({
+  onClose,
+  children,
+  restoreFocus,
+}: {
+  onClose: () => void;
+  children: ReactNode;
+  restoreFocus?: () => void;
+}) {
+  const drag = useRef<{ id: number; y: number; t: number } | null>(null);
+  const press = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    control: HTMLElement;
+  } | null>(null);
+  // A real tap also delivers a trusted click after pointerup. The synthesized
+  // click is the one that counts; the trusted one would toggle twice.
+  const swallowTrustedClick = useRef(0);
+  const [offset, setOffset] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  function editable(target: EventTarget | null) {
+    if (!(target instanceof Element)) return false;
+    const field = target.closest("input, textarea, select");
+    if (field instanceof HTMLInputElement)
+      return field.type !== "checkbox" && field.type !== "radio";
+    return field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement;
+  }
+  // Only an overflowing sheet scroller should keep the native gesture.
+  // The page behind the sheet often overflows too, and must not count.
+  function scrolls(target: EventTarget | null) {
+    if (!(target instanceof Element)) return false;
+    const limit = target.closest("[data-bb-plugin-sheet]")?.parentElement;
+    for (let node: Element | null = target; node && node !== limit; node = node.parentElement) {
+      // jsdom reports 0 for both dimensions, so tests mark the scroller.
+      // Overriding clientHeight there makes a later focus() spin.
+      const overflows =
+        node.scrollHeight > node.clientHeight + 1 ||
+        node.hasAttribute("data-sheet-overflows");
+      if (!overflows) continue;
+      const y = getComputedStyle(node).overflowY;
+      if (y === "auto" || y === "scroll" || y === "overlay") return true;
+    }
+    return false;
+  }
+  function tappable(target: EventTarget | null) {
+    if (!(target instanceof Element)) return null;
+    // A focused control outside the composer makes bb collapse the one-line
+    // field. Plugin actions unmount with it, so the sheet and its draft vanish.
+    // Text fields still need a real focus for the keyboard.
+    const field = target.closest("input, textarea, select");
+    if (field instanceof HTMLInputElement) {
+      if (field.type === "checkbox" || field.type === "radio") return field;
+      return null;
+    }
+    if (field) return null;
+    const label = target.closest("label");
+    if (label instanceof HTMLLabelElement) {
+      const control = label.control;
+      if (
+        control instanceof HTMLInputElement &&
+        (control.type === "checkbox" || control.type === "radio")
+      )
+        return control;
+      if (control) return null;
+    }
+    const node = target.closest(
+      "button, a, summary, [role='option'], [role='tab'], [role='checkbox']",
+    );
+    if (!(node instanceof HTMLElement)) return null;
+    return node;
+  }
+  function finish(e: React.PointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (!active || active.id !== e.pointerId) return;
+    const dy = Math.max(0, e.clientY - active.y);
+    const velocity = dy / Math.max(performance.now() - active.t, 1);
+    drag.current = null;
+    setDragging(false);
+    // A pull on the curtain closes the sheet. A short nudge snaps back.
+    if (dy > 72 || (dy > 36 && velocity > 0.65)) onClose();
+    else setOffset(0);
+  }
+  const restore = useRef(restoreFocus);
+  restore.current = restoreFocus;
+  useEffect(() => {
+    function keep(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const form = target.closest("form[data-promptbox]");
+      if (!form) return;
+      const next = event.relatedTarget;
+      if (next instanceof Node && form.contains(next)) return;
+      if (
+        next instanceof Element &&
+        editable(next) &&
+        next.closest("[data-bb-plugin-sheet]")
+      )
+        return;
+      // Registered during capture, so this runs before bb's own blur frame.
+      requestAnimationFrame(() => restore.current?.());
+    }
+    document.addEventListener("focusout", keep, true);
+    return () => document.removeEventListener("focusout", keep, true);
+  }, []);
+  const [frame, setFrame] = useState(visibleFrame);
+  useLayoutEffect(() => {
+    function read() {
+      setFrame(visibleFrame());
+    }
+    read();
+    const view = window.visualViewport;
+    view?.addEventListener("resize", read);
+    view?.addEventListener("scroll", read);
+    window.addEventListener("resize", read);
+    return () => {
+      view?.removeEventListener("resize", read);
+      view?.removeEventListener("scroll", read);
+      window.removeEventListener("resize", read);
+    };
+  }, []);
+  const sheetBox = placeSheet(frame.height);
+  const dialogStyle = {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: sheetBox.height,
+    transform: offset ? `translate3d(0, ${offset}px, 0)` : undefined,
+    transition: dragging ? "none" : "transform 160ms ease-out",
+  };
+  return createPortal(
+    <div
+      data-bb-plugin="second-opinion"
+      data-bb-plugin-root=""
+      data-bb-portaled-overlay=""
+      data-bb-plugin-sheet="dropdown"
+      className="fixed z-[80]"
+      style={{
+        top: frame.top,
+        left: frame.left,
+        width: frame.width,
+        height: frame.height,
+      }}
+    >
+      <button
+        type="button"
+        aria-label="Закрыть"
+        className="absolute inset-0 bg-black/40"
+        onClick={onClose}
+      />
+      <div
+        role="dialog"
+        aria-label="review model"
+        className="absolute flex min-h-0 flex-col overflow-hidden rounded-t-2xl border border-b-0 bg-popover text-popover-foreground shadow-md"
+        style={dialogStyle}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClickCapture={(e) => {
+          if (
+            e.nativeEvent.isTrusted &&
+            performance.now() < swallowTrustedClick.current
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onPointerDownCapture={(e) => {
+          if (e.button !== 0) return;
+          if (editable(e.target)) return;
+          const control = tappable(e.target);
+          // Capture runs before the picker stops the bubble. An empty tap
+          // must not blur the composer either, or bb collapses the field.
+          if (!control && scrolls(e.target)) return;
+          e.preventDefault();
+          if (!control) return;
+          press.current = {
+            id: e.pointerId,
+            x: e.clientX,
+            y: e.clientY,
+            control,
+          };
+        }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (e.button !== 0) return;
+          if (press.current?.id === e.pointerId) return;
+          const control = tappable(e.target);
+          if (control) {
+            e.preventDefault();
+            press.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              control,
+            };
+            return;
+          }
+          if (!(e.target instanceof Element)) return;
+          if (e.target.closest("input, textarea, select, [role='listbox']"))
+            return;
+          if (!e.target.closest("[data-sheet-grab]")) return;
+          e.preventDefault();
+          drag.current = { id: e.pointerId, y: e.clientY, t: performance.now() };
+          setDragging(true);
+          try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          } catch {
+            /* jsdom has no pointer capture. */
+          }
+        }}
+        onPointerMove={(e) => {
+          const active = drag.current;
+          if (!active || active.id !== e.pointerId) return;
+          setOffset(Math.max(0, e.clientY - active.y));
+        }}
+        onPointerUp={(e) => {
+          const pressed = press.current;
+          if (pressed && pressed.id === e.pointerId) {
+            press.current = null;
+            const moved = Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y);
+            if (moved < 10 && !pressed.control.hasAttribute("disabled")) {
+              swallowTrustedClick.current = performance.now() + 400;
+              pressed.control.click();
+              // click() can still focus a control in the body portal. Blur it
+              // and return to the in-composer trigger before bb's next frame.
+              if (document.activeElement === pressed.control) {
+                pressed.control.blur();
+                restoreFocus?.();
+              }
+            }
+            return;
+          }
+          finish(e);
+        }}
+        onPointerCancel={(e) => {
+          if (press.current?.id === e.pointerId) press.current = null;
+          finish(e);
+        }}
+      >
+        <div
+          data-sheet-grab=""
+          className="flex shrink-0 touch-none justify-center py-2"
+        >
+          <div className="h-1.5 w-10 rounded-full bg-muted-foreground/50" />
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
   );
 }
 function Rules({
@@ -655,6 +1072,7 @@ function Rules({
   disabled: boolean;
 }) {
   const [section, setSection] = useState("Задачи");
+  const phone = usePhone();
   const tasks = ["pr", "research", "selection", "code", "design"] as const;
   const signals = ["risk", "failed", "change", "scale", "uncertain"] as const;
   function numeric(
@@ -664,6 +1082,44 @@ function Rules({
     max: number,
   ) {
     const value = Number(values[key]);
+    function commit(next: number) {
+      onChange({
+        ...values,
+        [key]: Math.max(min, Math.min(max, Math.round(next))),
+      });
+    }
+    // A focused number field sits outside the composer, so bb collapses the
+    // one-line field and the sheet closes. Steppers stay buttons.
+    if (phone) {
+      return (
+        <div key={key} className="flex min-h-11 items-center justify-between gap-2">
+          <span className="min-w-0">{label}</span>
+          <span className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label={"Уменьшить " + label}
+              disabled={disabled || value <= min}
+              onClick={() => commit(value - 1)}
+              className="inline-flex size-11 items-center justify-center rounded-sm text-base hover:bg-state-hover disabled:opacity-40"
+            >
+              −
+            </button>
+            <span className="w-8 text-center tabular-nums" aria-label={label}>
+              {value}
+            </span>
+            <button
+              type="button"
+              aria-label={"Увеличить " + label}
+              disabled={disabled || value >= max}
+              onClick={() => commit(value + 1)}
+              className="inline-flex size-11 items-center justify-center rounded-sm text-base hover:bg-state-hover disabled:opacity-40"
+            >
+              +
+            </button>
+          </span>
+        </div>
+      );
+    }
     return (
       <label
         key={key}
@@ -1007,7 +1463,8 @@ function HistoryPanel({
     link.href = url;
     link.download = "second-opinion.json";
     link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const release = setTimeout(() => URL.revokeObjectURL(url), 5000);
+    release.unref?.();
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col text-xs">
@@ -1329,12 +1786,14 @@ function HistoryPanel({
 function Picker({
   dismiss,
   wide = false,
+  sheet = false,
   onInline,
   onPreview,
   onSaved,
 }: {
   dismiss?: () => void;
   wide?: boolean;
+  sheet?: boolean;
   onInline?: (inline: boolean) => void;
   onPreview?: (model: Model | null | undefined) => void;
   onSaved?: (model: Model | undefined, next?: State) => void;
@@ -1346,7 +1805,9 @@ function Picker({
   const { threadId, rpc, state, draftKey } = useReview();
   const [modeOverride, setMode] = useState<Mode>();
   const [draft, setConfig] = useState<Criteria>();
-  const [panel, setPanel] = useState<"custom" | "history" | "decision" | null>(
+  const [panel, setPanel] = useState<
+    "custom" | "history" | "decision" | "modes" | null
+  >(
     null,
   );
   const [viewportWide, setViewportWide] = useState(false);
@@ -1358,7 +1819,9 @@ function Picker({
   }, []);
   // The review-model button measures the window. The popup entry does not,
   // so a wide window still opens the neighbor panel.
-  const side = wide || viewportWide;
+  // A full-screen sheet keeps every page inside itself. A side popover
+  // treats the next tap as an outside click and closes.
+  const side = !sheet && (wide || viewportWide);
   const narrowPanel = panel !== null && !side;
   const inlineCustom = panel === "custom" && !side;
   useLayoutEffect(() => onInline?.(narrowPanel), [narrowPanel, onInline]);
@@ -1445,15 +1908,21 @@ function Picker({
     (current >= 0 ? selected?.providerId : undefined) ??
     groups[0]?.providerId;
   const visible = models?.filter((m) => m.providerId === active);
-  const grid = (visible?.length ?? 0) > 5;
+  const grid = !sheet && (visible?.length ?? 0) > 5;
   useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = 0;
+    // scrollIntoView moves the page under a fixed sheet on iOS, so the tap misses.
+    if (sheet) return;
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest" });
-  }, [active, inlineCustom]);
+  }, [active, inlineCustom, sheet]);
   const ready = !threadId || !!state;
   useEffect(() => {
+    // Focusing a row on open makes the next tap on iOS only move focus.
+    if (sheet) {
+      focused.current = true;
+      return;
+    }
     if (!ready || focused.current || !list.current || !models) return;
     const first =
       list.current.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
@@ -1463,7 +1932,7 @@ function Picker({
       if (selected) first.scrollIntoView?.({ block: "nearest" });
       focused.current = true;
     }
-  }, [ready, models]);
+  }, [ready, models, sheet]);
   const model = models?.[current];
   useLayoutEffect(() => {
     onPreview?.(
@@ -1515,11 +1984,13 @@ function Picker({
   if (state?.child)
     return <p className="p-3 text-sm">Ревью доступно в основном диалоге.</p>;
   const frame = {
-    width: "min(336px, calc(100vw - 24px))",
+    width: sheet ? "100%" : "min(336px, calc(100vw - 24px))",
     maxWidth: "100%",
-    maxHeight: dismiss
-      ? undefined
-      : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
+    maxHeight: sheet
+      ? "100%"
+      : dismiss
+        ? undefined
+        : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
   };
   if (!side && panel === "history" && threadId)
     return (
@@ -1656,6 +2127,99 @@ function Picker({
     </div>
   );
   const level = model?.levels.find((l) => l.id === model.defaultLevel);
+  const pill =
+    "shrink-0 rounded-md px-3 py-1.5 text-xs text-muted-foreground aria-pressed:bg-state-active aria-pressed:text-foreground disabled:opacity-40";
+  const modeControls = (
+    <div
+      className="flex shrink-0 items-center gap-1 p-1"
+      role="group"
+      aria-label="Режим ревью"
+    >
+      <button
+        type="button"
+        aria-pressed={!selected}
+        className={segment}
+        disabled={!ready || saving}
+        onClick={() => {
+          setChoice(null);
+          setError("");
+          if (!sheet) setPanel(null);
+        }}
+      >
+        <Icon name="EyeOff" className="size-3.5 shrink-0" aria-hidden /> Выкл.
+      </button>
+      <button
+        type="button"
+        aria-pressed={!!selected && mode === "smart"}
+        className={segment}
+        disabled={!selected || saving}
+        title="Autoreview"
+        onClick={() => {
+          setMode("smart");
+          if (!sheet) setPanel(null);
+        }}
+      >
+        Smart
+      </button>
+      <button
+        type="button"
+        aria-pressed={!!selected && mode === "custom"}
+        aria-expanded={panel === "custom"}
+        disabled={!selected || saving}
+        className={segment}
+        title="Изменить критерии ревью"
+        onClick={() => {
+          setMode("custom");
+          setPanel((current) => (current === "custom" ? null : "custom"));
+        }}
+      >
+        Custom
+        <Icon name="ChevronRight" className="size-3.5 shrink-0" aria-hidden />
+      </button>
+    </div>
+  );
+  const extraLinks = (
+    <>
+      {state && threadId && decisionLabel(state) && (
+        <button
+          type="button"
+          className={menuRow}
+          aria-expanded={panel === "decision"}
+          onClick={() =>
+            setPanel((current) => (current === "decision" ? null : "decision"))
+          }
+        >
+          <span className="min-w-0 truncate">{decisionLabel(state)}</span>
+          <Icon
+            name="ChevronRight"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        </button>
+      )}
+      {threadId && !changed && (
+        <button
+          type="button"
+          className={menuRow}
+          aria-expanded={panel === "history"}
+          onClick={() =>
+            setPanel((current) => (current === "history" ? null : "history"))
+          }
+        >
+          <span className="min-w-0 truncate">
+            {state?.last?.phase === "завершено"
+              ? "История и оценка ревью"
+              : "История и статистика"}
+          </span>
+          <Icon
+            name="ChevronRight"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        </button>
+      )}
+    </>
+  );
   return (
     <Popover.Root
       open={panel !== null && wide}
@@ -1666,20 +2230,43 @@ function Picker({
       <Popover.Anchor asChild>
         <div
           style={{
-            width: "min(336px, calc(100vw - 24px))",
+            width: sheet ? "100%" : "min(336px, calc(100vw - 24px))",
             maxWidth: "100%",
             minHeight:
               side && panel
                 ? "min(267px, calc(var(--radix-popover-content-available-height, 100dvh) - 2px))"
                 : undefined,
-            maxHeight: dismiss
-              ? undefined
-              : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
+            maxHeight: sheet
+              ? "100%"
+              : dismiss
+                ? undefined
+                : "min(490px, 80dvh, var(--promptbox-typeahead-max-height, 100dvh))",
           }}
-          className="flex min-h-0 flex-col text-xs"
+          className={
+            "flex min-h-0 flex-col text-xs" +
+            (sheet
+              ? " min-h-0 flex-1 [&_button]:min-h-9 [&_button]:touch-manipulation"
+              : "")
+          }
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
         >
           {inlineCustom ? (
             rules
+          ) : sheet && panel === "modes" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <PanelTitle
+                side={false}
+                title="Режимы"
+                onBack={() => setPanel(null)}
+              />
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {modeControls}
+                <div className="flex flex-col gap-1 border-t border-border p-1">
+                  {extraLinks}
+                </div>
+              </div>
+            </div>
           ) : (
             <>
               {groups.length > 0 && (
@@ -1687,7 +2274,7 @@ function Picker({
                   role="tablist"
                   aria-label="Провайдер ревью"
                   onKeyDown={(e) => navigate(e, true)}
-                  className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-1"
+                  className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border bg-background px-2 pt-1"
                 >
                   {groups.map((p) => (
                     <button
@@ -1695,9 +2282,10 @@ function Picker({
                       key={p.providerId}
                       title={p.name}
                       role="tab"
+                      aria-label={p.name.split(" · ")[0]}
                       aria-selected={active === p.providerId}
                       tabIndex={active === p.providerId ? 0 : -1}
-                      className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-xs font-medium text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring aria-selected:bg-state-active aria-selected:text-foreground max-md:pointer-coarse:h-9"
+                      className="inline-flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring aria-selected:border-foreground aria-selected:text-foreground"
                       onClick={() => {
                         setTab(p.providerId);
                         setPanel(null);
@@ -1711,9 +2299,11 @@ function Picker({
                         className="size-4 shrink-0"
                         aria-hidden
                       />
-                      <span className="min-w-0 truncate">
-                        {p.name.split(" · ")[0]}
-                      </span>
+                      {sheet ? null : (
+                        <span className="min-w-0 truncate">
+                          {p.name.split(" · ")[0]}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -1721,8 +2311,8 @@ function Picker({
 
               <div
                 ref={list}
-                className="min-h-0 grow overflow-y-auto overscroll-contain"
-                style={{ maxHeight: "min(310px, 48dvh)" }}
+                className="min-h-0 grow touch-pan-y overflow-y-auto overscroll-contain"
+                style={sheet ? undefined : { maxHeight: "min(310px, 48dvh)" }}
               >
                 {!models && !error && (
                   <div
@@ -1751,142 +2341,81 @@ function Picker({
                   {visible?.map(option)}
                 </div>
               </div>
-              {(threadId && !changed) ||
-              (state && threadId && decisionLabel(state)) ? (
-                <div className="flex shrink-0 flex-col gap-1 border-t border-border p-1">
-                  {selected &&
-                    threadId &&
-                    !changed &&
-                    !c.isEmpty &&
-                    !c.isRunning && (
-                      <div
-                        className="flex items-center gap-1"
-                        role="group"
-                        aria-label="Отправить это сообщение"
-                      >
-                        {(["force", "skip"] as const).map((once) => (
-                          <button
-                            key={once}
-                            type="button"
-                            disabled={blocked || c.isSubmittingBlocked}
-                            className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-xs font-medium text-foreground hover:bg-state-hover disabled:opacity-50"
-                            title="Отправить только этот запрос. Настройки чата сохранятся."
-                            onClick={async () => {
-                              setSaving(true);
-                              try {
-                                await c.submit({ experimental_data: { once } });
-                                close();
-                              } catch {
-                                setError("Проверьте, отправлено ли сообщение.");
-                              } finally {
-                                setSaving(false);
-                              }
-                            }}
-                          >
-                            {once === "force" ? "Отправить с ревью" : "Без ревью"}
-                          </button>
-                        ))}
-                      </div>
+              {sheet &&
+              selected &&
+              model &&
+              (model.levels.length > 0 || invalidLevel) ? (
+                <div className="shrink-0 border-t border-border px-3 py-2">
+                  <div className="mb-1.5 text-muted-foreground">Глубина</div>
+                  <div
+                    role="group"
+                    aria-label="Уровень рассуждения"
+                    className="flex gap-1 overflow-x-auto overscroll-x-contain"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!selected.reasoningLevel}
+                      disabled={saving}
+                      className={pill}
+                      onClick={() => {
+                        const { providerId, model: id } = selected;
+                        setChoice({ providerId, model: id });
+                      }}
+                    >
+                      {level ? "Авто · " + level.label : "По умолчанию"}
+                    </button>
+                    {invalidLevel && (
+                      <button type="button" disabled className={pill}>
+                        {selected.reasoningLevel}
+                      </button>
                     )}
-                  {state && threadId && decisionLabel(state) && (
-                    <button
-                      type="button"
-                      className={menuRow}
-                      aria-expanded={panel === "decision"}
-                      onClick={() =>
-                        setPanel((current) =>
-                          current === "decision" ? null : "decision",
-                        )
-                      }
-                    >
-                      <span className="min-w-0 truncate">
-                        {decisionLabel(state)}
-                      </span>
-                      <Icon
-                        name="ChevronRight"
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden
-                      />
-                    </button>
-                  )}
-                  {threadId && !changed && (
-                    <button
-                      type="button"
-                      className={menuRow}
-                      aria-expanded={panel === "history"}
-                      onClick={() =>
-                        setPanel((current) =>
-                          current === "history" ? null : "history",
-                        )
-                      }
-                    >
-                      <span className="min-w-0 truncate">
-                        {state?.last?.phase === "завершено"
-                          ? "История и оценка ревью"
-                          : "История и статистика"}
-                      </span>
-                      <Icon
-                        name="ChevronRight"
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden
-                      />
-                    </button>
-                  )}
+                    {model.levels.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        aria-pressed={selected.reasoningLevel === l.id}
+                        title={l.description}
+                        disabled={saving}
+                        className={pill}
+                        onClick={() => {
+                          const { providerId, model: id } = selected;
+                          setChoice({
+                            providerId,
+                            model: id,
+                            reasoningLevel: l.id,
+                          });
+                        }}
+                      >
+                        {l.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : null}
-              <div
-                className="flex shrink-0 items-center gap-1 border-t border-border p-1"
-                role="group"
-                aria-label="Режим ревью"
-              >
+              {sheet ? (
                 <button
                   type="button"
-                  aria-pressed={!selected}
-                  className={segment}
-                  disabled={!ready || saving}
-                  onClick={() => {
-                    setChoice(null);
-                    setError("");
-                    setPanel(null);
-                  }}
+                  className={menuRow + " shrink-0 rounded-none border-t border-border px-3"}
+                  onClick={() => setPanel("modes")}
                 >
-                  <Icon name="EyeOff" className="size-3.5 shrink-0" aria-hidden /> Выкл.
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!!selected && mode === "smart"}
-                  className={segment}
-                  disabled={!selected || saving}
-                  title="Autoreview"
-                  onClick={() => {
-                    setMode("smart");
-                    setPanel(null);
-                  }}
-                >
-                  Smart
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!!selected && mode === "custom"}
-                  aria-expanded={panel === "custom"}
-                  disabled={!selected || saving}
-                  className={segment}
-                  title="Изменить критерии ревью"
-                  onClick={() => {
-                    setMode("custom");
-                    setPanel((current) =>
-                      current === "custom" ? null : "custom",
-                    );
-                  }}
-                >
-                  Custom
+                  <span className="min-w-0 truncate">Режимы</span>
                   <Icon
                     name="ChevronRight"
-                    className="size-3.5 shrink-0"
+                    className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden
                   />
                 </button>
-              </div>
+              ) : (
+                <>
+                  {(threadId && !changed) ||
+                  (state && threadId && decisionLabel(state)) ? (
+                    <div className="flex shrink-0 flex-col gap-1 border-t border-border p-1">
+                      {extraLinks}
+                    </div>
+                  ) : null}
+                  {modeControls}
+                </>
+              )}
             </>
           )}
           {(error ||
@@ -1906,7 +2435,20 @@ function Picker({
                     : warning)}
             </div>
           )}
-          {changed || (selected && model?.levels.length) || invalidLevel ? (
+          {sheet && changed ? (
+            <div className="shrink-0 border-t border-border p-2">
+              <button
+                type="button"
+                disabled={blocked}
+                onClick={apply}
+                className="inline-flex h-9 w-full cursor-pointer items-center justify-center rounded-md bg-foreground px-2 text-xs font-medium text-background outline-none hover:bg-foreground/90 focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+              >
+                {saving ? "…" : selected ? "Сохранить" : "Отключить"}
+              </button>
+            </div>
+          ) : null}
+          {!sheet &&
+          (changed || (selected && model?.levels.length) || invalidLevel) ? (
             <div className="shrink-0 border-t border-border px-2 py-1">
               <div className="flex min-h-7 items-center justify-between gap-2">
                 {selected && model && (model.levels.length || invalidLevel) ? (
