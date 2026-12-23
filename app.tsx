@@ -617,12 +617,16 @@ function Trigger() {
       <span
         aria-hidden
         className={
-          "size-3.5 shrink-0 rounded-sm border " +
+          "inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm border " +
           (agreed
-            ? "border-foreground bg-foreground"
+            ? "border-foreground bg-foreground text-background"
             : "border-input bg-transparent")
         }
-      />
+      >
+        {agreed ? (
+          <Icon name="Check" className="size-3 shrink-0" aria-hidden />
+        ) : null}
+      </span>
       Autoreview
     </button>
   );
