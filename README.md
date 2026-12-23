@@ -12,7 +12,7 @@ The reviewer can be a model of the same provider. Autoreview, to the right of th
 
 Reviews are named after the task. `/review` and `/ревью` work at the start or the end of a message. History and the skip reason open beside the model list. The reviewer returns every finding. Any file change that bb recorded in the thread starts a review, including Markdown skills and rules.
 
-This version is the current `main`. It is not a release tag yet, so the bb catalog does not read it until a tag such as `v0.5.1` is published. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
+This version is published as tag `v0.5.1`. The bb catalog reads it from that tag. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
 ## What you get
 
@@ -37,7 +37,7 @@ bb plugin install .
 
 ## Start
 
-Review is off until you choose a model. Open **review model** next to the main model, or through «+» on a narrow bar. Pick a provider, a model, and a mode, then press «Сохранить». You can do this before typing. The button then shows the provider icon and the model name. Close the menu without saving to keep the previous choice. Saving does not send a message. «Выкл.» and «Отключить» stop new reviews. A review that already started keeps running.
+Review is off until you choose a model. Open **review model** next to the main model, or through «+» on a narrow bar. Pick a provider, a model, and a mode, then press «Сохранить». Autoreview sits to the right of that model. A check mark shows while it is on. Until it is on, a review starts only from `/review`, `/ревью`, or «Отправить с ревью». A saved choice with no such field still reviews on its own. You can do this before typing. The button then shows the provider icon and the model name. Close the menu without saving to keep the previous choice. Saving does not send a message. «Выкл.» and «Отключить» stop new reviews. A review that already started keeps running.
 
 In a new chat the choice stays in the window for that project and draft. After a reload, choose it again before the first send. Send the first request with Enter or the main send button. The plugin attaches the choice to that request, and bb stores it for the created thread. The choice stays if the main provider is the review provider. For a scheduled or other special first send, set the review after the thread exists.
 

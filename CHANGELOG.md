@@ -2,7 +2,7 @@
 
 [По-русски](CHANGELOG.ru.md)
 
-**0.5.1** is the current `main`. It is not a release tag, so the bb catalog still ignores it until a tag such as `v0.5.1` is published.
+**0.5.1** is the current release, tag `v0.5.1`.
 
 The plugin version in bb is the `version` field in `package.json`. The catalog description is one English sentence. The same version is described in English here and in Russian in [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
@@ -11,12 +11,12 @@ The plugin version in bb is the `version` field in `package.json`. The catalog d
 ### Changed
 
 - The reviewer can be another model of the same provider, including the same model. The picker lists that provider, and a saved choice stays when the main provider matches it.
-- An Autoreview checkbox sits to the right of the review model. A new choice does not review on its own until it is checked. `/review` and «Отправить с ревью» still start a review. The Custom option to call the main model after a review is gone: only Autoreview returns the result to the thread.
+- Autoreview sits to the right of the review model. A click changes it, and a check mark shows while it is on. A new choice does not review on its own until it is on. `/review` and «Отправить с ревью» still start a review. The Custom option to call the main model after a review is gone: only Autoreview returns the result to the thread.
 - The main-model turn after Autoreview does not start another review. The bb notice is not a human request. A service turn does not drop a request that was already accepted. When one turn contains both, the review uses the human request.
 
 ## [0.5.0] — 2026-12-23
 
-The difference from 0.4.1. Not a release tag yet.
+The difference from 0.4.1. Tag `v0.5.0`.
 
 ### Added
 
