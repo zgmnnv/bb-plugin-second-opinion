@@ -2,9 +2,18 @@
 
 [По-русски](CHANGELOG.ru.md)
 
-**0.5.2** is the current release, tag `v0.5.2`.
+**0.5.3** is the current release, tag `v0.5.3`.
 
 The plugin version in bb is the `version` field in `package.json`. The catalog description is one English sentence. The same version is described in English here and in Russian in [CHANGELOG.ru.md](CHANGELOG.ru.md).
+
+## [0.5.3] — 2026-12-25
+
+### Added
+
+- The interface is English or Russian. English is the default. In the review menu, Русский and English sit under Off, Smart, and Custom. On a phone they are on the Modes page. When Custom replaces the model list, the switch stays on that page. The choice stays in this browser.
+- A comparison draft follows the interface language. Both the English and Russian openings are recognized, so the draft does not start another review.
+
+Review thread titles stay in Russian. The reviewer still answers in the language of the task.
 
 ## [0.5.2] — 2026-12-24
 

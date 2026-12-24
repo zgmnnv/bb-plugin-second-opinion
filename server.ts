@@ -12,12 +12,12 @@ import {
 } from "./criteria.ts";
 import {
   brief,
-  compareRequest,
   containsCredential,
   choosing,
   classify,
   clip,
   explicitReview,
+  isCompareRequest,
   instructions,
   reviewTitle,
   withoutReviewCommand,
@@ -123,7 +123,7 @@ export function decide(
   });
   const previous =
     rules.followUps && followUp.test(q) ? (evidence.previous?.trim() ?? "") : "";
-  if (q.startsWith(compareRequest)) return skip("Сопоставление выводов");
+  if (isCompareRequest(q)) return skip("Сопоставление выводов");
   if (evidence.once === "skip") return skip("Без ревью для этого сообщения");
   if (!a) return skip("Нет ответа");
   if (evidence.once === "force" || explicitReview(q))

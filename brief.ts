@@ -11,6 +11,10 @@ export function instructions(text: string) {
 }
 
 export const compareRequest = "Сопоставь выводы по предыдущей задаче.";
+export const compareRequestEn = "Compare the conclusions on the previous task.";
+export function isCompareRequest(text: string) {
+  return text.startsWith(compareRequest) || text.startsWith(compareRequestEn);
+}
 export type Intent = "pr" | "research" | "selection" | "result";
 
 const titleKinds = {

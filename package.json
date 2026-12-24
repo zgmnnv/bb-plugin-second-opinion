@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-second-opinion",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
   "description": "A second model reviews code and technical decisions in bb. Smart decides locally when that review is worth the cost.",
   "keywords": [

@@ -767,6 +767,12 @@ test("a generated comparison draft does not create a review loop", async () => {
   await x.dispatch();
   await x.idle("Тесты не прошли");
   assert.equal(x.calls.length, 0);
+  x.message.text =
+    "Compare the conclusions on the previous task. Implement the migration";
+  x.message.messageSeq++;
+  await x.dispatch();
+  await x.idle("Tests failed");
+  assert.equal(x.calls.length, 0);
 });
 test("source excerpts can come from the answer without revealing the conclusion", async () => {
   const x = setup();

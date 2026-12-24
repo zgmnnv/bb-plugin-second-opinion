@@ -62,6 +62,9 @@ writeFileSync(file, compiled);
 const app = await loadPluginApp(() => import(file.href)).finally(() =>
   unlinkSync(file),
 );
+// The product default is English. These tests cover the Russian labels.
+const { setLang } = await import("../i18n.ts");
+setLang("ru");
 const [ui] = app.composerCustomizations;
 const selection = { providerId: "codex", model: "gpt-6" };
 const review = { providerId: "claude", model: "opus" };
@@ -1502,6 +1505,70 @@ test("phone sheet keeps the draft through every control", async () => {
     dom.window.HTMLAnchorElement.prototype.click = anchorClick;
     window.matchMedia = originalMedia;
     dom.window.innerWidth = previousWidth;
+    slot.lifecycle.unmount();
+  }
+});
+
+test("the review menu switches between Russian and English", async () => {
+  const { setLang } = await import("../i18n.ts");
+  const previous = dom.window.innerWidth;
+  dom.window.innerWidth = 500;
+  setLang("en");
+  const slot = renderSlot(
+    ui.experimental_popups[0],
+    {},
+    {
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "t",
+          projectId: "p",
+          environmentId: "e",
+        },
+        selection,
+      },
+      sdk,
+      rpc: {
+        read: () => ({
+          review,
+          status: "Запуск · Баллы 4 · порог 3",
+          child: false,
+          last: {
+            id: "child",
+            model: "opus",
+            phase: "завершено",
+            usage: {
+              totalTokens: 612,
+              inputTokens: 512,
+              cachedInputTokens: 300,
+              outputTokens: 100,
+            },
+          },
+        }),
+      },
+    },
+  );
+  try {
+    assert.equal(
+      (await slot.findByRole("button", { name: "English" })).getAttribute(
+        "aria-pressed",
+      ),
+      "true",
+    );
+    fireEvent.click(
+      await slot.findByRole("button", { name: "Review · 612 tok." }),
+    );
+    assert.ok(slot.getByText(/Input 512/));
+    assert.ok(slot.getByText(/Score 4/));
+    fireEvent.click(slot.getByRole("button", { name: "Models" }));
+    fireEvent.click(slot.getByRole("button", { name: "Custom" }));
+    assert.ok(slot.getByRole("spinbutton", { name: "Launch threshold" }));
+    fireEvent.click(slot.getByRole("button", { name: "Русский" }));
+    assert.ok(slot.getByRole("spinbutton", { name: "Порог запуска" }));
+    assert.equal(slot.queryByText("Save"), null);
+  } finally {
+    setLang("ru");
+    dom.window.innerWidth = previous;
     slot.lifecycle.unmount();
   }
 });

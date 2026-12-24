@@ -1,18 +1,18 @@
 # Second Opinion
 
-**Version 0.5.2** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
+**Version 0.5.3** · [По-русски](README.ru.md) · [Changelog](CHANGELOG.md)
 
 A second model checks the answer before you rely on it. Smart decides on your machine whether that check is worth a model call, so ordinary chat does not spend a review.
 
-The interface of the plugin is in Russian. This page is the English guide. The same guide in Russian is [README.ru.md](README.ru.md). The catalog shows one short English sentence, because bb stores `bb.description` as a single string. The Russian sentence is in the Russian guide.
+The interface is English or Russian. English is the default. In the review menu, Русский and English switch the labels; on a phone that switch is on the Modes page. The choice stays in this browser. Review thread titles stay in Russian, and the reviewer still answers in the language of the task. This page is the English guide. The same guide in Russian is [README.ru.md](README.ru.md). The catalog shows one short English sentence, because bb stores `bb.description` as a single string. The Russian sentence is in the Russian guide.
 
-## Version 0.5.2
+## Version 0.5.3
 
-On a phone the review menu is a bottom sheet. The button reads «Ревью · {model}». While the sheet is open the keyboard hides, and it returns when the sheet closes. Depth is one row of pills. History, the last decision, and the modes sit behind «Режимы». A downward pull closes the sheet.
+The interface is English or Russian. English is the default. Русский and English sit under Off, Smart, and Custom. On a phone they are on the Modes page. When Custom replaces the model list, the switch stays on that page. The choice stays in this browser.
 
-«Отправить с ревью» and «Без ревью» are gone. A normal send follows Autoreview. A one-off review is still `/review` or `/ревью` at the start or the end of a message.
+Review thread titles stay in Russian. The reviewer still answers in the language of the task. A comparison draft is written in the interface language, and both openings skip another review.
 
-This version is published as tag `v0.5.2`. The bb catalog reads it from that tag. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
+This version is published as tag `v0.5.3`. The bb catalog reads it from that tag. The same note is in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
 ## What you get
 
